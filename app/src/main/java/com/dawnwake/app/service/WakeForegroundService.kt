@@ -1,0 +1,370 @@
+package com.dawnwake.app.service
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import com.dawnwake.app.DawnWakeApp
+import com.dawnwake.app.R
+import com.dawnwake.app.data.AlarmRepository
+import com.dawnwake.app.data.WakeAlarmConfig
+import com.dawnwake.app.data.WakePhase
+import com.dawnwake.app.data.WakeRuntimeState
+import com.dawnwake.app.engine.HeadphoneOnlyAlarmPlayer
+import com.dawnwake.app.engine.HeadphoneRouteGuard
+import com.dawnwake.app.engine.LightCurveEngine
+import com.dawnwake.app.engine.MicroVibrationEngine
+import com.dawnwake.app.engine.TorchController
+import com.dawnwake.app.receiver.AlarmTriggerReceiver
+import com.dawnwake.app.scheduler.AlarmScheduler
+import com.dawnwake.app.ui.wake.WakeAlarmActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * 光唤醒核心前台服务
+ *
+ * 负责：
+ * 1. 持有 CPU WakeLock，在闹钟前 30 分钟按生物钟曲线逐步提高手电筒档位（1 -> 2 -> 3 -> 4）。
+ * 2. 到达闹钟正点时保持峰值亮度，弹出全屏唤醒页，仅在耳机连接时通过媒体通道淡入响铃，并启动 3 米外不可闻的极微震动。
+ * 3. 监听耳机断开，毫秒级静默，绝不外放。
+ */
+class WakeForegroundService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private lateinit var repository: AlarmRepository
+    private lateinit var torchController: TorchController
+    private lateinit var headphoneGuard: HeadphoneRouteGuard
+    private lateinit var audioPlayer: HeadphoneOnlyAlarmPlayer
+    private lateinit var vibrationEngine: MicroVibrationEngine
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var rampJob: Job? = null
+    private var isDemoSession: Boolean = false
+
+    override fun onCreate() {
+        super.onCreate()
+        repository = AlarmRepository(applicationContext)
+        torchController = TorchController(applicationContext)
+        headphoneGuard = HeadphoneRouteGuard(applicationContext)
+        audioPlayer = HeadphoneOnlyAlarmPlayer(applicationContext, headphoneGuard)
+        vibrationEngine = MicroVibrationEngine(applicationContext)
+
+        headphoneGuard.startMonitoring(onHeadphoneLost = {
+            audioPlayer.stop()
+            updateHeadphoneInState()
+        })
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START_LIGHT_WAKE -> {
+                isDemoSession = false
+                val targetMillis = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_TARGET_ALARM_MILLIS, 0L)
+                val startMillis = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_LIGHT_START_MILLIS, System.currentTimeMillis())
+                startAsForeground(buildNotification("晨曦光唤醒已启动", "正在以 1 档微光温和唤醒...", fullScreen = false))
+                acquireWakeLock(timeoutMs = 75 * 60 * 1000L)
+                serviceScope.launch {
+                    val config = repository.getAlarmConfig()
+                    runSunriseRamp(config, startMillis, targetMillis)
+                }
+            }
+
+            ACTION_TRIGGER_ALARM_BACKUP -> {
+                // 如果光唤醒已在响铃阶段则忽略重复触发
+                if (_runtimeState.value.phase == WakePhase.ALARM_RINGING) {
+                    return START_NOT_STICKY
+                }
+                isDemoSession = false
+                startAsForeground(buildNotification("晨曦光唤醒 · 到达时间", "已达峰值亮度，点击关闭", fullScreen = true))
+                acquireWakeLock(timeoutMs = 20 * 60 * 1000L)
+                serviceScope.launch {
+                    val config = repository.getAlarmConfig()
+                    enterPeakAlarmPhase(config)
+                }
+            }
+
+            ACTION_START_DEMO -> {
+                isDemoSession = true
+                startAsForeground(buildNotification("日出光唤醒演示中（15秒）", "正在模拟 1 → ${torchController.hardwareInfo.maxStrengthLevel} 档渐亮", fullScreen = false))
+                acquireWakeLock(timeoutMs = 2 * 60 * 1000L)
+                serviceScope.launch {
+                    val config = repository.getAlarmConfig()
+                    val now = System.currentTimeMillis()
+                    runSunriseRamp(config, startMillis = now, targetMillis = now + 15_000L)
+                }
+            }
+
+            ACTION_DISMISS -> {
+                dismissAllAndStop()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun runSunriseRamp(config: WakeAlarmConfig, startMillis: Long, targetMillis: Long) {
+        rampJob?.cancel()
+        val maxLevel = torchController.hardwareInfo.maxStrengthLevel
+        val effectiveTarget = if (targetMillis > System.currentTimeMillis()) {
+            targetMillis
+        } else {
+            System.currentTimeMillis() + config.lightDurationMinutes * 60_000L
+        }
+        val effectiveStart = startMillis.coerceAtMost(effectiveTarget - 1_000L)
+        val totalSpanMs = (effectiveTarget - effectiveStart).coerceAtLeast(1_000L)
+
+        rampJob = serviceScope.launch {
+            var lastAppliedLevel = -1
+
+            while (isActive) {
+                val now = System.currentTimeMillis()
+                val elapsed = (now - effectiveStart).coerceAtLeast(0L)
+                val progress = (elapsed.toFloat() / totalSpanMs.toFloat()).coerceIn(0f, 1f)
+                val remainingSec = ((effectiveTarget - now).coerceAtLeast(0L) / 1000L).toInt()
+
+                val targetLevel = LightCurveEngine.torchLevelForProgress(
+                    progress = progress,
+                    maxLevel = maxLevel,
+                    curveType = config.curveType
+                )
+
+                if (targetLevel != lastAppliedLevel) {
+                    torchController.setTorchLevel(targetLevel)
+                    lastAppliedLevel = targetLevel
+                }
+
+                val hp = headphoneGuard.refresh()
+                _runtimeState.value = WakeRuntimeState(
+                    phase = WakePhase.LIGHT_RAMPING,
+                    progress = progress,
+                    currentTorchLevel = targetLevel,
+                    maxTorchLevel = maxLevel,
+                    headphoneConnected = hp.isConnected,
+                    headphoneName = hp.deviceName,
+                    alarmTimeLabel = if (isDemoSession) "15秒演示" else config.formattedTime(),
+                    remainingSecondsToAlarm = remainingSec
+                )
+
+                val minLeft = remainingSec / 60
+                val secLeft = remainingSec % 60
+                val timeStr = if (minLeft > 0) "${minLeft}分${secLeft}秒" else "${secLeft}秒"
+                updateNotification(
+                    buildNotification(
+                        title = "晨曦光唤醒 · 第 $targetLevel / $maxLevel 档",
+                        body = "距离闹钟还有 $timeStr · ${if (hp.isConnected) "耳机已就绪" else "未接耳机将保持静音"}",
+                        fullScreen = false
+                    )
+                )
+
+                if (now >= effectiveTarget) {
+                    break
+                }
+                delay(1000L)
+            }
+
+            enterPeakAlarmPhase(config)
+        }
+    }
+
+    private fun enterPeakAlarmPhase(config: WakeAlarmConfig) {
+        val maxLevel = torchController.hardwareInfo.maxStrengthLevel
+        torchController.setTorchLevel(maxLevel)
+
+        val hp = headphoneGuard.refresh()
+        _runtimeState.value = WakeRuntimeState(
+            phase = WakePhase.ALARM_RINGING,
+            progress = 1f,
+            currentTorchLevel = maxLevel,
+            maxTorchLevel = maxLevel,
+            headphoneConnected = hp.isConnected,
+            headphoneName = hp.deviceName,
+            alarmTimeLabel = if (isDemoSession) "演示峰值" else config.formattedTime(),
+            remainingSecondsToAlarm = 0
+        )
+
+        // 1. 仅耳机媒体通道音频（无耳机时绝对静音）
+        if (config.headphoneAudioEnabled && hp.isConnected) {
+            audioPlayer.start(serviceScope, fadeInSeconds = if (isDemoSession) 4 else config.audioFadeInSeconds)
+        }
+
+        // 2. 3 米外不可闻的极微震动
+        if (config.microVibrationEnabled) {
+            vibrationEngine.startMicroWakePulse(config.vibrationAmplitude)
+        }
+
+        // 3. 弹出锁屏全屏唤醒界面
+        updateNotification(
+            buildNotification(
+                title = "早安 · ${config.label}",
+                body = if (hp.isConnected) "手电筒峰值 · 耳机轻柔响铃中" else "手电筒峰值 · 未接耳机已保持静音",
+                fullScreen = true
+            )
+        )
+
+        val activityIntent = Intent(this, WakeAlarmActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        runCatching { startActivity(activityIntent) }
+    }
+
+    private fun dismissAllAndStop() {
+        rampJob?.cancel()
+        rampJob = null
+        audioPlayer.stop()
+        vibrationEngine.stop()
+        torchController.turnOff()
+
+        _runtimeState.value = WakeRuntimeState(
+            phase = WakePhase.IDLE,
+            maxTorchLevel = torchController.hardwareInfo.maxStrengthLevel
+        )
+
+        // 非演示模式下，根据是否重复决定自动续约明天闹钟或关闭一次性闹钟
+        if (!isDemoSession) {
+            serviceScope.launch {
+                val config = repository.getAlarmConfig()
+                if (config.repeatDays.isEmpty()) {
+                    repository.saveAlarmConfig(config.copy(enabled = false))
+                    AlarmScheduler(applicationContext).cancel(config.id)
+                } else if (config.enabled) {
+                    AlarmScheduler(applicationContext).schedule(config)
+                }
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        } else {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun updateHeadphoneInState() {
+        val hp = headphoneGuard.status.value
+        _runtimeState.value = _runtimeState.value.copy(
+            headphoneConnected = hp.isConnected,
+            headphoneName = hp.deviceName
+        )
+    }
+
+    private fun startAsForeground(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun updateNotification(notification: Notification) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIFICATION_ID, notification)
+    }
+
+    private fun buildNotification(title: String, body: String, fullScreen: Boolean): Notification {
+        val channelId = if (fullScreen) {
+            DawnWakeApp.CHANNEL_ALARM_FULLSCREEN
+        } else {
+            DawnWakeApp.CHANNEL_LIGHT_WAKE
+        }
+
+        val wakeIntent = Intent(this, WakeAlarmActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val contentPending = PendingIntent.getActivity(
+            this,
+            10,
+            wakeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissIntent = Intent(this, WakeForegroundService::class.java).apply {
+            action = ACTION_DISMISS
+        }
+        val dismissPending = PendingIntent.getService(
+            this,
+            11,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(if (fullScreen) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_LOW)
+            .setContentIntent(contentPending)
+            .addAction(0, "关闭光唤醒", dismissPending)
+            .setSilent(true)
+
+        if (fullScreen) {
+            builder.setFullScreenIntent(contentPending, true)
+        }
+        return builder.build()
+    }
+
+    private fun acquireWakeLock(timeoutMs: Long) {
+        releaseWakeLock()
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DawnWake:SunriseService").apply {
+            setReferenceCounted(false)
+            acquire(timeoutMs)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { lock ->
+            if (lock.isHeld) runCatching { lock.release() }
+        }
+        wakeLock = null
+    }
+
+    override fun onDestroy() {
+        rampJob?.cancel()
+        audioPlayer.stop()
+        vibrationEngine.stop()
+        torchController.turnOff()
+        headphoneGuard.stopMonitoring()
+        releaseWakeLock()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_START_LIGHT_WAKE = "com.dawnwake.app.service.START_LIGHT_WAKE"
+        const val ACTION_TRIGGER_ALARM_BACKUP = "com.dawnwake.app.service.TRIGGER_ALARM_BACKUP"
+        const val ACTION_START_DEMO = "com.dawnwake.app.service.START_DEMO"
+        const val ACTION_DISMISS = "com.dawnwake.app.service.DISMISS"
+
+        private const val NOTIFICATION_ID = 7001
+
+        private val _runtimeState = MutableStateFlow(WakeRuntimeState())
+        val runtimeState: StateFlow<WakeRuntimeState> = _runtimeState.asStateFlow()
+    }
+}

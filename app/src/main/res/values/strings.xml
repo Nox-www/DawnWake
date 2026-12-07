@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">晨曦光唤醒</string>
+    <string name="accessibility_service_label">晨曦光唤醒 · 夜间防冻结守护（可选）</string>
+    <string name="accessibility_service_description">仅用于在夜间保持光唤醒进程不被系统极端省电策略冻结。本服务不读取任何屏幕内容、不监听键盘输入、不执行任何自动点击。</string>
+</resources>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer soft dawn halo -->
+    <path
+        android:fillColor="#33F5A642"
+        android:pathData="M54,24 A30,30 0 1,0 54,84 A30,30 0 1,0 54,24 Z" />
+    <!-- Rising sun disc -->
+    <path
+        android:fillColor="#F5A642"
+        android:pathData="M54,36 A18,18 0 1,0 54,72 A18,18 0 1,0 54,36 Z" />
+    <!-- Horizon mask -->
+    <path
+        android:fillColor="#171920"
+        android:pathData="M24,62 L84,62 L84,84 L24,84 Z" />
+    <!-- Subtle horizon glow line -->
+    <path
+        android:fillColor="#FDE2B8"
+        android:pathData="M30,61 L78,61 L78,63.5 L30,63.5 Z" />
+</vector>
