@@ -1,0 +1,16 @@
+{
+  "expo": {
+    "name": "晨曦光唤醒",
+    "slug": "dawnwake-ui-demo",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": false
+    },
+    "android": {
+      "edgeToEdgeEnabled": true
+    }
+  }
+}
