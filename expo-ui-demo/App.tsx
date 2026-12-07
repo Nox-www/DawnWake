@@ -10,7 +10,7 @@ import {
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Audio } from 'expo-av';
+import { setAudioModeAsync, useAudioPlayer, AudioSource } from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { BUILTIN_SOUNDS } from './src/data/sounds';
@@ -51,7 +51,7 @@ function DawnWakeAppShell() {
   const [demoProgress, setDemoProgress] = useState<number | null>(null);
   const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
 
-  const soundRef = useRef<Audio.Sound | null>(null);
+  const player = useAudioPlayer(null);
   const demoTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const auraOpacity = useRef(new Animated.Value(0.72)).current;
 
@@ -78,47 +78,41 @@ function DawnWakeAppShell() {
   }, [auraOpacity]);
 
   useEffect(() => {
-    Audio.setAudioModeAsync({
-      playsInSilentModeIOS: true,
-      staysActiveInBackground: false,
+    setAudioModeAsync({
+      playsInSilentMode: true,
     }).catch(() => {});
     return () => {
-      stopSound();
+      try {
+        player.pause();
+      } catch {}
       if (demoTimerRef.current) clearInterval(demoTimerRef.current);
     };
-  }, []);
+  }, [player]);
 
-  const stopSound = async () => {
-    if (soundRef.current) {
-      try {
-        await soundRef.current.stopAsync();
-        await soundRef.current.unloadAsync();
-      } catch {}
-      soundRef.current = null;
-    }
+  const stopSound = () => {
+    try {
+      player.pause();
+    } catch {}
     setPlayingSoundId(null);
   };
 
   // 试听铃声无需连接耳机，直接播放 10 首内置高质量音频或自定义 MP3
-  const previewSound = async (soundId: string, customUri?: string | null) => {
+  const previewSound = (soundId: string, customUri?: string | null) => {
     if (playingSoundId === soundId) {
-      await stopSound();
+      stopSound();
       return;
     }
-    await stopSound();
     try {
-      let source: any = null;
+      let source: AudioSource = BUILTIN_SOUNDS[0].source!;
       if (soundId === 'custom_mp3' && customUri) {
         source = { uri: customUri };
       } else {
-        source = BUILTIN_SOUNDS.find((s) => s.id === soundId)?.source ?? BUILTIN_SOUNDS[0].source;
+        source = BUILTIN_SOUNDS.find((s) => s.id === soundId)?.source ?? BUILTIN_SOUNDS[0].source!;
       }
-      const { sound } = await Audio.Sound.createAsync(source, {
-        shouldPlay: true,
-        isLooping: true,
-        volume: 0.9,
-      });
-      soundRef.current = sound;
+      player.replace(source);
+      player.loop = true;
+      player.volume = 0.9;
+      player.play();
       setPlayingSoundId(soundId);
     } catch {
       setPlayingSoundId(null);

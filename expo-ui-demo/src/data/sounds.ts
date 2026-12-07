@@ -1,11 +1,11 @@
-import { AVPlaybackSource } from 'expo-av';
+import { AudioSource } from 'expo-audio';
 
 export interface AlarmSoundItem {
   id: string;
   title: string;
   category: '器乐' | '自然' | '疗愈' | '自定义';
   hint: string;
-  source?: AVPlaybackSource;
+  source?: AudioSource;
   isCustom?: boolean;
 }
 
