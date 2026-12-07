@@ -12,7 +12,6 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.dawnwake.app.DawnWakeApp
-import com.dawnwake.app.R
 import com.dawnwake.app.data.AlarmRepository
 import com.dawnwake.app.data.WakeAlarmConfig
 import com.dawnwake.app.data.WakePhase
@@ -40,10 +39,10 @@ import kotlinx.coroutines.launch
 /**
  * 光唤醒核心前台服务
  *
- * 负责：
- * 1. 持有 CPU WakeLock，在闹钟前 30 分钟按生物钟曲线逐步提高手电筒档位（1 -> 2 -> 3 -> 4）。
- * 2. 到达闹钟正点时保持峰值亮度，弹出全屏唤醒页，仅在耳机连接时通过媒体通道淡入响铃，并启动 3 米外不可闻的极微震动。
- * 3. 监听耳机断开，毫秒级静默，绝不外放。
+ * 1. 持有 CPU WakeLock，在闹钟前按生物钟曲线逐步提高手电筒档位（1 -> 2 -> 3 -> 4）。
+ * 2. 到达闹钟正点时保持峰值亮度，弹出全屏唤醒页，仅在耳机连接时播放内置/MP3 铃声，
+ *    并将实时旋律能量推送给线性马达实现「跟随旋律震动」。
+ * 3. 支持 5 分钟小睡（手电筒退回低档微光，5 分钟后重新唤醒）。
  */
 class WakeForegroundService : Service() {
 
@@ -88,7 +87,6 @@ class WakeForegroundService : Service() {
             }
 
             ACTION_TRIGGER_ALARM_BACKUP -> {
-                // 如果光唤醒已在响铃阶段则忽略重复触发
                 if (_runtimeState.value.phase == WakePhase.ALARM_RINGING) {
                     return START_NOT_STICKY
                 }
@@ -103,13 +101,23 @@ class WakeForegroundService : Service() {
 
             ACTION_START_DEMO -> {
                 isDemoSession = true
-                startAsForeground(buildNotification("日出光唤醒演示中（15秒）", "正在模拟 1 → ${torchController.hardwareInfo.maxStrengthLevel} 档渐亮", fullScreen = false))
+                startAsForeground(
+                    buildNotification(
+                        "日出光唤醒演示中（15秒）",
+                        "正在模拟 1 → ${torchController.hardwareInfo.maxStrengthLevel} 档渐亮",
+                        fullScreen = false
+                    )
+                )
                 acquireWakeLock(timeoutMs = 2 * 60 * 1000L)
                 serviceScope.launch {
                     val config = repository.getAlarmConfig()
                     val now = System.currentTimeMillis()
                     runSunriseRamp(config, startMillis = now, targetMillis = now + 15_000L)
                 }
+            }
+
+            ACTION_SNOOZE -> {
+                startFiveMinuteSnooze()
             }
 
             ACTION_DISMISS -> {
@@ -173,9 +181,7 @@ class WakeForegroundService : Service() {
                     )
                 )
 
-                if (now >= effectiveTarget) {
-                    break
-                }
+                if (now >= effectiveTarget) break
                 delay(1000L)
             }
 
@@ -199,21 +205,36 @@ class WakeForegroundService : Service() {
             remainingSecondsToAlarm = 0
         )
 
-        // 1. 仅耳机媒体通道音频（无耳机时绝对静音）
-        if (config.headphoneAudioEnabled && hp.isConnected) {
-            audioPlayer.start(serviceScope, fadeInSeconds = if (isDemoSession) 4 else config.audioFadeInSeconds)
+        // 1. 启动震动引擎（支持跟随旋律实时变频）
+        if (config.microVibrationEnabled) {
+            vibrationEngine.startWakeVibration(
+                scope = serviceScope,
+                mode = config.vibrationMode,
+                amplitude = config.vibrationAmplitude
+            )
         }
 
-        // 2. 3 米外不可闻的极微震动
-        if (config.microVibrationEnabled) {
-            vibrationEngine.startMicroWakePulse(config.vibrationAmplitude)
+        // 2. 仅耳机媒体通道音频（无耳机时绝对静音；有耳机时同步推送旋律能量给马达）
+        if (config.headphoneAudioEnabled && hp.isConnected) {
+            audioPlayer.start(
+                scope = serviceScope,
+                preset = config.soundPreset,
+                customAudioUri = config.customAudioUri,
+                fadeInSeconds = if (isDemoSession) 4 else config.audioFadeInSeconds,
+                autoVolumePercent = config.autoHeadphoneVolumePercent,
+                onMelodyEnergy = { energy ->
+                    if (config.microVibrationEnabled) {
+                        vibrationEngine.feedMelodyEnergy(energy)
+                    }
+                }
+            )
         }
 
         // 3. 弹出锁屏全屏唤醒界面
         updateNotification(
             buildNotification(
                 title = "早安 · ${config.label}",
-                body = if (hp.isConnected) "手电筒峰值 · 耳机轻柔响铃中" else "手电筒峰值 · 未接耳机已保持静音",
+                body = if (hp.isConnected) "手电筒峰值 · 耳机播放中" else "手电筒峰值 · 未接耳机已保持静音",
                 fullScreen = true
             )
         )
@@ -224,6 +245,48 @@ class WakeForegroundService : Service() {
                 Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         runCatching { startActivity(activityIntent) }
+    }
+
+    private fun startFiveMinuteSnooze() {
+        rampJob?.cancel()
+        audioPlayer.stop()
+        vibrationEngine.stop()
+
+        // 小睡期间手电筒降回 1 档微光，保持温和清醒感而不刺眼
+        torchController.setTorchLevel(1)
+        val maxLevel = torchController.hardwareInfo.maxStrengthLevel
+        val snoozeMs = 5 * 60_000L
+        val target = System.currentTimeMillis() + snoozeMs
+
+        rampJob = serviceScope.launch {
+            val config = repository.getAlarmConfig()
+            while (isActive) {
+                val remSec = ((target - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L).toInt()
+                val hp = headphoneGuard.refresh()
+                _runtimeState.value = WakeRuntimeState(
+                    phase = WakePhase.LIGHT_RAMPING,
+                    progress = 1f - (remSec.toFloat() / 300f).coerceIn(0f, 1f),
+                    currentTorchLevel = 1,
+                    maxTorchLevel = maxLevel,
+                    headphoneConnected = hp.isConnected,
+                    headphoneName = hp.deviceName,
+                    alarmTimeLabel = "小睡中",
+                    remainingSecondsToAlarm = remSec
+                )
+                val min = remSec / 60
+                val sec = remSec % 60
+                updateNotification(
+                    buildNotification(
+                        title = "小睡 5 分钟 · 保持 1 档微光",
+                        body = "还有 ${min}分${sec}秒 再次唤醒",
+                        fullScreen = false
+                    )
+                )
+                if (remSec <= 0) break
+                delay(1000L)
+            }
+            enterPeakAlarmPhase(config)
+        }
     }
 
     private fun dismissAllAndStop() {
@@ -238,7 +301,6 @@ class WakeForegroundService : Service() {
             maxTorchLevel = torchController.hardwareInfo.maxStrengthLevel
         )
 
-        // 非演示模式下，根据是否重复决定自动续约明天闹钟或关闭一次性闹钟
         if (!isDemoSession) {
             serviceScope.launch {
                 val config = repository.getAlarmConfig()
@@ -360,6 +422,7 @@ class WakeForegroundService : Service() {
         const val ACTION_START_LIGHT_WAKE = "com.dawnwake.app.service.START_LIGHT_WAKE"
         const val ACTION_TRIGGER_ALARM_BACKUP = "com.dawnwake.app.service.TRIGGER_ALARM_BACKUP"
         const val ACTION_START_DEMO = "com.dawnwake.app.service.START_DEMO"
+        const val ACTION_SNOOZE = "com.dawnwake.app.service.SNOOZE"
         const val ACTION_DISMISS = "com.dawnwake.app.service.DISMISS"
 
         private const val NOTIFICATION_ID = 7001

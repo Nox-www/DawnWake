@@ -26,14 +26,41 @@ enum class LightCurveType(
 }
 
 /**
+ * 闹钟铃声来源（内置常见音色 + 自定义 MP3 导入）
+ */
+enum class AlarmSoundPreset(
+    val title: String,
+    val subtitle: String
+) {
+    DAWN_CHIME("晨曦风铃", "柔和 C 大调五声风铃，清澈舒缓"),
+    FOREST_BIRDS("林间鸟鸣", "清晨自然鸟啼啾鸣，渐进唤醒"),
+    WARM_PIANO("柔和钢琴", "温暖电钢分解和弦，优雅不突兀"),
+    OCEAN_BREEZE("海浪微风", "潮汐律动白噪与轻柔泛音"),
+    SOFT_CLASSIC("经典轻蜂鸣", "传统闹钟滴答节奏，柔和降噪版"),
+    CUSTOM_MP3("自定义本地音频（MP3）", "从手机导入任意 MP3 / M4A / WAV 音乐")
+}
+
+/**
+ * 震动频率与节律模式
+ */
+enum class VibrationPatternMode(
+    val title: String,
+    val subtitle: String
+) {
+    FOLLOW_MELODY("跟随旋律起伏（推荐）", "震动频率与强弱实时贴合当前铃声或 MP3 的旋律节奏"),
+    MICRO_HEARTBEAT("极微心跳脉冲", "短促双轻点 + 长静默，最大限度消除桌面共振"),
+    GENTLE_BREATH("舒缓呼吸波", "慢节奏渐强渐弱呼吸感，柔和提醒")
+}
+
+/**
  * 手电筒单个档位的调度区间
  */
 data class TorchLevelStep(
     val level: Int,
     val maxLevel: Int,
-    val startFraction: Float, // [0f, 1f)
-    val endFraction: Float,   // (0f, 1f]
-    val startMinuteOffset: Float, // 距离启光开始的分钟数
+    val startFraction: Float,
+    val endFraction: Float,
+    val startMinuteOffset: Float,
     val endMinuteOffset: Float
 )
 
@@ -45,14 +72,19 @@ data class WakeAlarmConfig(
     val hour: Int = 7,
     val minute: Int = 0,
     val enabled: Boolean = false,
-    val repeatDays: Set<Int> = setOf(1, 2, 3, 4, 5), // 1=周一 .. 7=周日，空集合代表仅一次
-    val lightDurationMinutes: Int = 30,              // 提前多少分钟开始光唤醒（默认30分钟）
+    val repeatDays: Set<Int> = setOf(1, 2, 3, 4, 5),
+    val lightDurationMinutes: Int = 30,
     val curveType: LightCurveType = LightCurveType.NATURAL_SUNRISE,
-    val screenWarmGlowEnabled: Boolean = true,       // 可选：屏幕暖光辅助填补4档手电筒阶跃感
-    val headphoneAudioEnabled: Boolean = true,       // 仅耳机媒体通道响铃（绝不外放）
-    val audioFadeInSeconds: Int = 25,                // 耳机铃声渐强时长
-    val microVibrationEnabled: Boolean = true,       // 3米外不可闻的极微震动
-    val vibrationAmplitude: Int = 24,                // 极微振幅 12..50（默认 24 / 255 ≈ 9.4%）
+    val headphoneAudioEnabled: Boolean = true,
+    val soundPreset: AlarmSoundPreset = AlarmSoundPreset.DAWN_CHIME,
+    val customAudioUri: String? = null,
+    val customAudioName: String? = null,
+    val autoHeadphoneVolumePercent: Int = 35, // 0 = 不自动调整，1..100 = 仅耳机响铃时自动校准媒体音量
+    val audioFadeInSeconds: Int = 25,
+    val microVibrationEnabled: Boolean = true,
+    val vibrationMode: VibrationPatternMode = VibrationPatternMode.FOLLOW_MELODY,
+    val vibrationAmplitude: Int = 24,         // 开放全范围 10..255，默认 24（3米静音参考值）
+    val vibrationChildLock: Boolean = false,  // 振幅儿童锁，防止误触滑块调成强震
     val label: String = "晨曦唤醒"
 ) {
     fun formattedTime(): String = "%02d:%02d".format(hour, minute)
@@ -64,18 +96,15 @@ data class WakeAlarmConfig(
     }
 }
 
-/**
- * 当前运行中的唤醒阶段（用于 UI 与服务同步）
- */
 enum class WakePhase {
     IDLE,
-    LIGHT_RAMPING, // 正在执行闹钟前的渐亮光唤醒
-    ALARM_RINGING  // 已到达闹钟时间（顶峰亮度 + 仅耳机音频 + 极微震动）
+    LIGHT_RAMPING,
+    ALARM_RINGING
 }
 
 data class WakeRuntimeState(
     val phase: WakePhase = WakePhase.IDLE,
-    val progress: Float = 0f,           // 0f..1f
+    val progress: Float = 0f,
     val currentTorchLevel: Int = 0,
     val maxTorchLevel: Int = 4,
     val headphoneConnected: Boolean = false,

@@ -21,9 +21,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -35,6 +40,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -52,7 +58,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.dawnwake.app.data.AlarmSoundPreset
 import com.dawnwake.app.data.LightCurveType
+import com.dawnwake.app.data.VibrationPatternMode
 import com.dawnwake.app.data.WakeAlarmConfig
 import com.dawnwake.app.data.WakePhase
 import com.dawnwake.app.data.WakeRuntimeState
@@ -70,9 +78,14 @@ fun WakeHomeScreen(
     runtimeState: WakeRuntimeState,
     torchInfo: TorchHardwareInfo,
     headphoneStatus: HeadphoneStatus,
+    mediaVolumePercent: Int,
+    isPreviewPlaying: Boolean,
     guardSnapshot: GuardSnapshot,
     onUpdateConfig: (WakeAlarmConfig) -> Unit,
+    onPickCustomAudio: () -> Unit,
+    onTogglePreviewSound: () -> Unit,
     onDismissActiveWake: () -> Unit,
+    onNavigateToLab: () -> Unit,
     onNavigateToGuard: () -> Unit
 ) {
     val palette = LocalDawnPalette.current
@@ -87,23 +100,17 @@ fun WakeHomeScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // 顶部标题与硬件档位标识
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    text = "晨曦光唤醒",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = palette.textPrimary
-                )
-                Text(
-                    text = "已识别 ${torchInfo.maxStrengthLevel} 档手电筒 · 仅耳机媒体通道",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
-                )
-            }
+        Column {
+            Text(
+                text = "晨曦光唤醒",
+                style = MaterialTheme.typography.headlineMedium,
+                color = palette.textPrimary
+            )
+            Text(
+                text = "已识别 ${torchInfo.maxStrengthLevel} 档手电筒 · 仅耳机媒体通道",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textSecondary
+            )
         }
 
         // 若正在执行光唤醒或演示，顶部显示醒目控制条
@@ -148,7 +155,7 @@ fun WakeHomeScreen(
             }
         }
 
-        // 守护状态轻量横幅（按 Apple Onboarding/Responsibility 原则：就绪则安静，缺失才提醒）
+        // 守护状态轻量横幅
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -240,11 +247,17 @@ fun WakeHomeScreen(
                 activeProgress = if (runtimeState.phase != WakePhase.IDLE) runtimeState.progress else null
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "睡前请将手机屏幕朝下平放，背面手电筒朝向天花板漫反射最柔和护眼。",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textSecondary
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
             HorizontalDivider(color = palette.separator)
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 重复星期选择（每个 ≥ 40dp 触控区）
             val dayLabels = listOf(1 to "一", 2 to "二", 3 to "三", 4 to "四", 5 to "五", 6 to "六", 7 to "日")
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -298,7 +311,6 @@ fun WakeHomeScreen(
                 )
             }
 
-            // 提前启光时长
             Text(
                 text = "提前启光窗口：${config.lightDurationMinutes} 分钟",
                 style = MaterialTheme.typography.bodyMedium,
@@ -333,7 +345,6 @@ fun WakeHomeScreen(
                 }
             }
 
-            // 曲线选择
             LightCurveType.entries.forEach { curve ->
                 val selected = config.curveType == curve
                 Column(
@@ -372,17 +383,9 @@ fun WakeHomeScreen(
                     }
                 }
             }
-
-            // 屏幕暖光辅助开关
-            SettingToggleRow(
-                title = "屏幕暖光过渡辅助",
-                subtitle = "手机正面朝上时同步用暖琥珀屏幕光平滑填补 4 档手电筒阶跃感",
-                checked = config.screenWarmGlowEnabled,
-                onCheckedChange = { onUpdateConfig(config.copy(screenWarmGlowEnabled = it)) }
-            )
         }
 
-        // 特殊闹钟卡片：仅耳机媒体通道 + 3米外不可闻极微震动
+        // 仅耳机铃声与 MP3 导入卡片
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -390,30 +393,24 @@ fun WakeHomeScreen(
                 .background(palette.surfaceElevated)
                 .border(1.dp, palette.separator, RoundedCornerShape(22.dp))
                 .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = if (headphoneStatus.isConnected) Icons.Rounded.Headphones else Icons.Rounded.VolumeOff,
-                        contentDescription = null,
-                        tint = if (headphoneStatus.isConnected) palette.safeSage else palette.textSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "静音级特殊闹钟",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = palette.textPrimary
-                    )
-                }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = palette.dawnAmber,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "闹钟铃声（仅耳机媒体通道）",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.textPrimary
+                )
             }
 
-            // 实时耳机通道状态胶囊
+            // 实时耳机状态 + 媒体音量防呆提醒
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -431,9 +428,9 @@ fun WakeHomeScreen(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = if (headphoneStatus.isConnected) {
-                        "当前已连：${headphoneStatus.deviceName}（仅此耳机发声）"
+                        "已连「${headphoneStatus.deviceName}」· 当前媒体音量 ${mediaVolumePercent}%"
                     } else {
-                        "当前未连耳机：到达闹钟将自动静音，绝不外放"
+                        "未连耳机：明早自动静音，绝不外放"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.textPrimary
@@ -442,34 +439,213 @@ fun WakeHomeScreen(
 
             SettingToggleRow(
                 title = "仅耳机媒体通道响铃",
-                subtitle = "只走媒体通道（USAGE_MEDIA）；蓝牙/有线耳机断开时毫秒级静音，绝不经过扬声器",
+                subtitle = "只走媒体通道（USAGE_MEDIA）；蓝牙/有线耳机断开时毫秒级静音",
                 checked = config.headphoneAudioEnabled,
                 onCheckedChange = { onUpdateConfig(config.copy(headphoneAudioEnabled = it)) }
             )
 
-            HorizontalDivider(color = palette.separator)
+            if (config.headphoneAudioEnabled) {
+                // 内置 5 种音色 + 自定义 MP3 列表
+                AlarmSoundPreset.entries.forEach { preset ->
+                    val selected = config.soundPreset == preset
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) palette.dawnAmberSoft else palette.surfaceTertiary)
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) palette.dawnAmber else Color.Transparent,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable(role = Role.RadioButton) {
+                                if (preset == AlarmSoundPreset.CUSTOM_MP3 && config.customAudioUri == null) {
+                                    onPickCustomAudio()
+                                } else {
+                                    onUpdateConfig(config.copy(soundPreset = preset))
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = preset.title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = if (preset == AlarmSoundPreset.CUSTOM_MP3 && !config.customAudioName.isNullOrBlank()) {
+                                    "已导入：${config.customAudioName}"
+                                } else {
+                                    preset.subtitle
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) palette.dawnAmber else palette.textSecondary
+                            )
+                        }
+                        if (preset == AlarmSoundPreset.CUSTOM_MP3) {
+                            TextButton(onClick = onPickCustomAudio) {
+                                Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (config.customAudioUri == null) "导入 MP3" else "更换", color = palette.dawnAmber)
+                            }
+                        }
+                    }
+                }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Vibration,
-                    contentDescription = null,
-                    tint = palette.dawnAmber,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
+                // 耳机试听按钮
+                OutlinedButton(
+                    onClick = onTogglePreviewSound,
+                    enabled = headphoneStatus.isConnected || isPreviewPlaying,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isPreviewPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        tint = if (headphoneStatus.isConnected || isPreviewPlaying) palette.dawnAmber else palette.textSecondary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = when {
+                            isPreviewPlaying -> "停止试听"
+                            headphoneStatus.isConnected -> "耳机试听当前铃声（同步感受旋律震动）"
+                            else -> "请先连接耳机后再试听（防外放保护）"
+                        },
+                        color = if (headphoneStatus.isConnected || isPreviewPlaying) palette.textPrimary else palette.textSecondary
+                    )
+                }
+
+                // 耳机响铃自动音量防呆校准
                 Text(
-                    text = "极微震动强度：${(config.vibrationAmplitude * 100 / 255)}%（3米外不可闻）",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "响铃时自动校准耳机媒体音量（防睡前误调 0% 听不见）",
+                    style = MaterialTheme.typography.labelMedium,
                     color = palette.textSecondary
                 )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0 to "不自动调", 25 to "25%", 35 to "35% 推荐", 50 to "50%").forEach { (pct, text) ->
+                        val active = config.autoHeadphoneVolumePercent == pct
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) palette.dawnAmberSoft else palette.surfaceTertiary)
+                                .border(
+                                    1.dp,
+                                    if (active) palette.dawnAmber else Color.Transparent,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable(role = Role.RadioButton) {
+                                    onUpdateConfig(config.copy(autoHeadphoneVolumePercent = pct))
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = text,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (active) palette.dawnAmber else palette.textPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 震动频率与振幅卡片
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(palette.surfaceElevated)
+                .border(1.dp, palette.separator, RoundedCornerShape(22.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Vibration,
+                        contentDescription = null,
+                        tint = palette.dawnAmber,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "震动频率与强度",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.textPrimary
+                    )
+                }
+                if (config.vibrationChildLock) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = "振幅已锁定",
+                            tint = palette.safeSage,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("已锁", style = MaterialTheme.typography.labelMedium, color = palette.safeSage)
+                    }
+                }
             }
 
             SettingToggleRow(
-                title = "开启极微静音震动",
-                subtitle = "短脉冲低振幅（${config.vibrationAmplitude}/255），消除桌面共振嗡鸣；可在「调光测试」中实地试震",
+                title = "开启闹钟震动",
+                subtitle = "当前振幅 ${config.vibrationAmplitude}/255（${config.vibrationAmplitude * 100 / 255}%）",
                 checked = config.microVibrationEnabled,
                 onCheckedChange = { onUpdateConfig(config.copy(microVibrationEnabled = it)) }
             )
+
+            if (config.microVibrationEnabled) {
+                VibrationPatternMode.entries.forEach { mode ->
+                    val selected = config.vibrationMode == mode
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) palette.dawnAmberSoft else palette.surfaceTertiary)
+                            .border(
+                                1.dp,
+                                if (selected) palette.dawnAmber else Color.Transparent,
+                                RoundedCornerShape(12.dp)
+                            )
+                            .clickable(role = Role.RadioButton) {
+                                onUpdateConfig(config.copy(vibrationMode = mode))
+                            }
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = mode.title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = mode.subtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) palette.dawnAmber else palette.textSecondary
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onNavigateToLab,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("前往「设备自测」调节振幅（10~255）、开启儿童锁并试震", color = palette.dawnAmber)
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -484,12 +660,8 @@ fun WakeHomeScreen(
         AlertDialog(
             onDismissRequest = { showTimePicker = false },
             containerColor = palette.surfaceElevated,
-            title = {
-                Text("设定唤醒时间", color = palette.textPrimary)
-            },
-            text = {
-                TimePicker(state = pickerState)
-            },
+            title = { Text("设定唤醒时间", color = palette.textPrimary) },
+            text = { TimePicker(state = pickerState) },
             confirmButton = {
                 TextButton(
                     onClick = {

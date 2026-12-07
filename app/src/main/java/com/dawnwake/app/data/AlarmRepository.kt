@@ -24,11 +24,16 @@ class AlarmRepository(private val context: Context) {
         val REPEAT_DAYS = stringSetPreferencesKey("alarm_repeat_days")
         val LIGHT_DURATION = intPreferencesKey("light_duration_min")
         val CURVE_TYPE = stringPreferencesKey("light_curve_type")
-        val SCREEN_WARM_GLOW = booleanPreferencesKey("screen_warm_glow")
         val HEADPHONE_AUDIO = booleanPreferencesKey("headphone_audio")
+        val SOUND_PRESET = stringPreferencesKey("alarm_sound_preset")
+        val CUSTOM_AUDIO_URI = stringPreferencesKey("custom_audio_uri")
+        val CUSTOM_AUDIO_NAME = stringPreferencesKey("custom_audio_name")
+        val AUTO_HEADPHONE_VOLUME = intPreferencesKey("auto_headphone_volume_pct")
         val AUDIO_FADE_IN = intPreferencesKey("audio_fade_in_sec")
         val MICRO_VIBRATION = booleanPreferencesKey("micro_vibration")
+        val VIBRATION_MODE = stringPreferencesKey("vibration_mode")
         val VIBRATION_AMPLITUDE = intPreferencesKey("vibration_amplitude")
+        val VIBRATION_CHILD_LOCK = booleanPreferencesKey("vibration_child_lock")
         val LABEL = stringPreferencesKey("alarm_label")
     }
 
@@ -42,6 +47,14 @@ class AlarmRepository(private val context: Context) {
             ?.let { runCatching { LightCurveType.valueOf(it) }.getOrNull() }
             ?: LightCurveType.NATURAL_SUNRISE
 
+        val soundPreset = prefs[Keys.SOUND_PRESET]
+            ?.let { runCatching { AlarmSoundPreset.valueOf(it) }.getOrNull() }
+            ?: AlarmSoundPreset.DAWN_CHIME
+
+        val vibrationMode = prefs[Keys.VIBRATION_MODE]
+            ?.let { runCatching { VibrationPatternMode.valueOf(it) }.getOrNull() }
+            ?: VibrationPatternMode.FOLLOW_MELODY
+
         WakeAlarmConfig(
             id = 1,
             hour = prefs[Keys.HOUR] ?: 7,
@@ -50,11 +63,16 @@ class AlarmRepository(private val context: Context) {
             repeatDays = repeatSet,
             lightDurationMinutes = prefs[Keys.LIGHT_DURATION] ?: 30,
             curveType = curve,
-            screenWarmGlowEnabled = prefs[Keys.SCREEN_WARM_GLOW] ?: true,
             headphoneAudioEnabled = prefs[Keys.HEADPHONE_AUDIO] ?: true,
+            soundPreset = soundPreset,
+            customAudioUri = prefs[Keys.CUSTOM_AUDIO_URI],
+            customAudioName = prefs[Keys.CUSTOM_AUDIO_NAME],
+            autoHeadphoneVolumePercent = (prefs[Keys.AUTO_HEADPHONE_VOLUME] ?: 35).coerceIn(0, 100),
             audioFadeInSeconds = prefs[Keys.AUDIO_FADE_IN] ?: 25,
             microVibrationEnabled = prefs[Keys.MICRO_VIBRATION] ?: true,
-            vibrationAmplitude = (prefs[Keys.VIBRATION_AMPLITUDE] ?: 24).coerceIn(10, 60),
+            vibrationMode = vibrationMode,
+            vibrationAmplitude = (prefs[Keys.VIBRATION_AMPLITUDE] ?: 24).coerceIn(10, 255),
+            vibrationChildLock = prefs[Keys.VIBRATION_CHILD_LOCK] ?: false,
             label = prefs[Keys.LABEL] ?: "晨曦唤醒"
         )
     }
@@ -69,11 +87,24 @@ class AlarmRepository(private val context: Context) {
             prefs[Keys.REPEAT_DAYS] = config.repeatDays.map { it.toString() }.toSet()
             prefs[Keys.LIGHT_DURATION] = config.lightDurationMinutes.coerceIn(5, 60)
             prefs[Keys.CURVE_TYPE] = config.curveType.name
-            prefs[Keys.SCREEN_WARM_GLOW] = config.screenWarmGlowEnabled
             prefs[Keys.HEADPHONE_AUDIO] = config.headphoneAudioEnabled
+            prefs[Keys.SOUND_PRESET] = config.soundPreset.name
+            if (config.customAudioUri != null) {
+                prefs[Keys.CUSTOM_AUDIO_URI] = config.customAudioUri
+            } else {
+                prefs.remove(Keys.CUSTOM_AUDIO_URI)
+            }
+            if (config.customAudioName != null) {
+                prefs[Keys.CUSTOM_AUDIO_NAME] = config.customAudioName
+            } else {
+                prefs.remove(Keys.CUSTOM_AUDIO_NAME)
+            }
+            prefs[Keys.AUTO_HEADPHONE_VOLUME] = config.autoHeadphoneVolumePercent.coerceIn(0, 100)
             prefs[Keys.AUDIO_FADE_IN] = config.audioFadeInSeconds.coerceIn(5, 60)
             prefs[Keys.MICRO_VIBRATION] = config.microVibrationEnabled
-            prefs[Keys.VIBRATION_AMPLITUDE] = config.vibrationAmplitude.coerceIn(10, 60)
+            prefs[Keys.VIBRATION_MODE] = config.vibrationMode.name
+            prefs[Keys.VIBRATION_AMPLITUDE] = config.vibrationAmplitude.coerceIn(10, 255)
+            prefs[Keys.VIBRATION_CHILD_LOCK] = config.vibrationChildLock
             prefs[Keys.LABEL] = config.label
         }
     }

@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +23,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -30,18 +32,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.lifecycleScope
-import com.dawnwake.app.data.AlarmRepository
 import com.dawnwake.app.data.WakePhase
 import com.dawnwake.app.service.WakeForegroundService
 import com.dawnwake.app.ui.theme.DawnWakeTheme
-import kotlinx.coroutines.launch
 
 /**
- * 锁屏全屏晨曦唤醒页
- *
- * 1. 锁屏状态直接点亮显示，一睁眼即可大按钮关闭手电筒与闹钟。
- * 2. 若用户开启了「屏幕暖光过渡辅助」，将屏幕背景渲染为温和的 2200K → 5000K 日出渐变。
+ * 锁屏全屏晨曦唤醒页（翻转手机后直接操作，支持小睡 5 分钟或彻底关闭）
  */
 class WakeAlarmActivity : ComponentActivity() {
 
@@ -51,15 +47,6 @@ class WakeAlarmActivity : ComponentActivity() {
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-        lifecycleScope.launch {
-            val config = AlarmRepository(applicationContext).getAlarmConfig()
-            if (config.screenWarmGlowEnabled) {
-                val params = window.attributes
-                params.screenBrightness = 0.85f
-                window.attributes = params
-            }
-        }
 
         setContent {
             DawnWakeTheme(darkTheme = true) {
@@ -97,7 +84,7 @@ class WakeAlarmActivity : ComponentActivity() {
                         )
                         Text(
                             text = if (state.phase == WakePhase.LIGHT_RAMPING) {
-                                "手电筒渐亮中 · 第 ${state.currentTorchLevel}/${state.maxTorchLevel} 档"
+                                "手电筒进行中 · 第 ${state.currentTorchLevel}/${state.maxTorchLevel} 档"
                             } else {
                                 "晨曦已达峰值亮度（第 ${state.maxTorchLevel} 档）"
                             },
@@ -118,8 +105,24 @@ class WakeAlarmActivity : ComponentActivity() {
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        OutlinedButton(
+                            onClick = { snoozeAndFinish() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, Color(0x66F5A642))
+                        ) {
+                            Text(
+                                text = "小睡 5 分钟（保留 1 档微光）",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color(0xFFF2EFE9)
+                            )
+                        }
+
                         Button(
                             onClick = { dismissAndFinish() },
                             modifier = Modifier
@@ -136,18 +139,28 @@ class WakeAlarmActivity : ComponentActivity() {
                                 style = MaterialTheme.typography.titleMedium
                             )
                         }
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
                 }
             }
         }
     }
 
+    private fun snoozeAndFinish() {
+        startService(
+            Intent(this, WakeForegroundService::class.java).apply {
+                action = WakeForegroundService.ACTION_SNOOZE
+            }
+        )
+        finish()
+    }
+
     private fun dismissAndFinish() {
-        val intent = Intent(this, WakeForegroundService::class.java).apply {
-            action = WakeForegroundService.ACTION_DISMISS
-        }
-        startService(intent)
+        startService(
+            Intent(this, WakeForegroundService::class.java).apply {
+                action = WakeForegroundService.ACTION_DISMISS
+            }
+        )
         finish()
     }
 }

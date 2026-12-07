@@ -20,10 +20,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -32,10 +35,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,10 +59,10 @@ import com.dawnwake.app.ui.theme.LocalDawnPalette
 import kotlin.math.roundToInt
 
 /**
- * 硬件实测实验室：
- * 1. OPPO 4 档手电筒逐档点亮实测
- * 2. 15 秒完整日出光唤醒 + 仅耳机响铃 + 极微震动端到端演示
- * 3. 3 米外静音震动强度微调与实地试震
+ * 设备自测实验室：
+ * 1. 手电筒多档试灯 + 15 秒日出全流程演示
+ * 2. 震动幅度全区间（10~255）自由调节 + 儿童锁防误触 + 跟随旋律/心跳/呼吸模式试震
+ * 3. 耳机路由守卫与铃声试听
  */
 @Composable
 fun LightTestScreen(
@@ -65,16 +70,20 @@ fun LightTestScreen(
     runtimeState: WakeRuntimeState,
     torchInfo: TorchHardwareInfo,
     headphoneStatus: HeadphoneStatus,
+    mediaVolumePercent: Int,
+    isPreviewPlaying: Boolean,
     onSetManualTorchLevel: (Int) -> Unit,
     onStart15SecDemo: () -> Unit,
     onStopDemo: () -> Unit,
     onUpdateVibrationAmplitude: (Int) -> Unit,
-    onPlayQuietVibrationTest: (Int) -> Unit
+    onToggleVibrationChildLock: (Boolean) -> Unit,
+    onPlayVibrationTest: () -> Unit,
+    onTogglePreviewSound: () -> Unit
 ) {
     val palette = LocalDawnPalette.current
     var manualLevel by remember { mutableIntStateOf(0) }
+    var showUnlockConfirm by remember { mutableStateOf(false) }
 
-    // 离开本页时自动关闭手动试灯，避免忘关手电筒耗电
     DisposableEffect(Unit) {
         onDispose {
             if (manualLevel > 0) {
@@ -92,17 +101,17 @@ fun LightTestScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text(
-            text = "硬件调光与静音实测",
+            text = "设备自测实验室",
             style = MaterialTheme.typography.headlineMedium,
             color = palette.textPrimary
         )
         Text(
-            text = "睡前花 15 秒验证手电筒档位、耳机路由与 3 米静音震动，确保明早万无一失。",
+            text = "集成手电筒档位、全区间震动校准（含儿童锁）、耳机通道与铃声试听，睡前一键确认。",
             style = MaterialTheme.typography.bodyMedium,
             color = palette.textSecondary
         )
 
-        // 卡片 1：手电筒多档硬件实测
+        // 卡片 1：手电筒多档试灯 & 15 秒完整演示
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -181,13 +190,13 @@ fun LightTestScreen(
                     text = if (isRunning) {
                         "停止演示（当前第 ${runtimeState.currentTorchLevel}/${runtimeState.maxTorchLevel} 档）"
                     } else {
-                        "15 秒日出全流程演示（光渐亮 → 峰值 → 耳机/微震）"
+                        "15 秒日出全流程演示（渐亮 → 峰值 → 耳机/旋律震动）"
                     }
                 )
             }
         }
 
-        // 卡片 2：3 米外不可闻极微震动微调
+        // 卡片 2：全区间震动校准（10~255）+ 儿童锁
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -197,49 +206,97 @@ fun LightTestScreen(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Vibration,
-                    contentDescription = null,
-                    tint = palette.dawnAmber,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "3 米静音震动校准",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.textPrimary
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Vibration,
+                        contentDescription = null,
+                        tint = palette.dawnAmber,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "震动幅度校准（10~255）",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.textPrimary
+                    )
+                }
+
+                // 儿童锁开关按钮
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (config.vibrationChildLock) palette.safeSageSoft else palette.surfaceTertiary)
+                        .border(
+                            1.dp,
+                            if (config.vibrationChildLock) palette.safeSage else palette.separator,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable(role = Role.Button) {
+                            if (config.vibrationChildLock) {
+                                showUnlockConfirm = true
+                            } else {
+                                onToggleVibrationChildLock(true)
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (config.vibrationChildLock) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                        contentDescription = if (config.vibrationChildLock) "已锁定振幅" else "点击锁定振幅",
+                        tint = if (config.vibrationChildLock) palette.safeSage else palette.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (config.vibrationChildLock) "已锁定" else "锁定防误触",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (config.vibrationChildLock) palette.safeSage else palette.textPrimary
+                    )
+                }
             }
 
+            val zoneTip = when {
+                config.vibrationAmplitude <= 45 -> "3 米静音参考区（极轻触感，几乎无桌面共振）"
+                config.vibrationAmplitude <= 120 -> "轻中度提醒区（建议放床头实地走开 3 米听测）"
+                else -> "强震区（硬木桌面可能产生明显共振声）"
+            }
             Text(
-                text = "当前振幅：${config.vibrationAmplitude} / 255（约 ${config.vibrationAmplitude * 100 / 255}% 强度）。已锁死上限为 60/255，采用短脉冲消除桌面共振噪音。",
+                text = "当前振幅：${config.vibrationAmplitude} / 255（${config.vibrationAmplitude * 100 / 255}%）· 模式：${config.vibrationMode.title}\n$zoneTip",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary
             )
 
             Slider(
                 value = config.vibrationAmplitude.toFloat(),
-                onValueChange = { onUpdateVibrationAmplitude(it.roundToInt()) },
+                onValueChange = { if (!config.vibrationChildLock) onUpdateVibrationAmplitude(it.roundToInt()) },
+                enabled = !config.vibrationChildLock,
                 valueRange = MicroVibrationEngine.MIN_AMPLITUDE.toFloat()..MicroVibrationEngine.MAX_AMPLITUDE.toFloat(),
                 colors = SliderDefaults.colors(
                     thumbColor = palette.dawnAmber,
-                    activeTrackColor = palette.dawnAmber
+                    activeTrackColor = palette.dawnAmber,
+                    disabledThumbColor = palette.textSecondary,
+                    disabledActiveTrackColor = palette.textSecondary.copy(alpha = 0.4f)
                 )
             )
 
             OutlinedButton(
-                onClick = { onPlayQuietVibrationTest(config.vibrationAmplitude) },
+                onClick = onPlayVibrationTest,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text("放床头试震 2 秒（走开 3 米验证是否听不见）", color = palette.textPrimary)
+                Text("放床头试震 2.5 秒（按当前「${config.vibrationMode.title}」模式）", color = palette.textPrimary)
             }
         }
 
-        // 卡片 3：耳机媒体通道防外放实时状态
+        // 卡片 3：耳机媒体通道与铃声联合测试
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -258,7 +315,7 @@ fun LightTestScreen(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "耳机路由实时守卫",
+                    text = "耳机路由与旋律联合测试",
                     style = MaterialTheme.typography.titleMedium,
                     color = palette.textPrimary
                 )
@@ -266,13 +323,66 @@ fun LightTestScreen(
 
             Text(
                 text = if (headphoneStatus.isConnected) {
-                    "状态：已连接「${headphoneStatus.deviceName}」\n通道：${headphoneStatus.connectionType}\n明早闹钟将仅通过耳机渐强播放，若中途断开立即静音。"
+                    "已连接「${headphoneStatus.deviceName}」· 媒体音量 ${mediaVolumePercent}%\n当前铃声：${config.customAudioName ?: config.soundPreset.title}"
                 } else {
-                    "状态：未检测到蓝牙或有线耳机\n保护策略：明早到达闹钟时刻将 100% 静音，仅保留手电筒光唤醒与极微震动，绝不外放。"
+                    "未检测到蓝牙或有线耳机。\n防外放保护生效中：明早到达闹钟将 100% 静音，仅保留手电筒与震动。"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.textSecondary
             )
+
+            OutlinedButton(
+                onClick = onTogglePreviewSound,
+                enabled = headphoneStatus.isConnected || isPreviewPlaying,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(
+                    imageVector = if (isPreviewPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = if (headphoneStatus.isConnected || isPreviewPlaying) palette.dawnAmber else palette.textSecondary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = when {
+                        isPreviewPlaying -> "停止铃声与旋律震动联测"
+                        headphoneStatus.isConnected -> "试听铃声 + 跟随旋律震动联测"
+                        else -> "连接耳机后可试听（严禁外放）"
+                    },
+                    color = if (headphoneStatus.isConnected || isPreviewPlaying) palette.textPrimary else palette.textSecondary
+                )
+            }
         }
+    }
+
+    if (showUnlockConfirm) {
+        AlertDialog(
+            onDismissRequest = { showUnlockConfirm = false },
+            containerColor = palette.surfaceElevated,
+            title = { Text("解除振幅儿童锁？", color = palette.textPrimary) },
+            text = {
+                Text(
+                    "解锁后可以自由拖动 10~255 全区间振幅滑块。调好后建议重新锁定，防止夜间误触调成强震。",
+                    color = palette.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onToggleVibrationChildLock(false)
+                        showUnlockConfirm = false
+                    }
+                ) {
+                    Text("确认解锁", color = palette.dawnAmber)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnlockConfirm = false }) {
+                    Text("保持锁定", color = palette.textSecondary)
+                }
+            }
+        )
     }
 }

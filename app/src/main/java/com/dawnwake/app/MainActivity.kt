@@ -2,7 +2,9 @@ package com.dawnwake.app
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -13,8 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
-import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -36,7 +38,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dawnwake.app.data.AlarmRepository
+import com.dawnwake.app.data.AlarmSoundPreset
 import com.dawnwake.app.data.WakeAlarmConfig
+import com.dawnwake.app.engine.HeadphoneOnlyAlarmPlayer
 import com.dawnwake.app.engine.HeadphoneRouteGuard
 import com.dawnwake.app.engine.MicroVibrationEngine
 import com.dawnwake.app.engine.TorchController
@@ -56,6 +60,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var alarmScheduler: AlarmScheduler
     private lateinit var torchController: TorchController
     private lateinit var headphoneGuard: HeadphoneRouteGuard
+    private lateinit var previewAudioPlayer: HeadphoneOnlyAlarmPlayer
     private lateinit var vibrationEngine: MicroVibrationEngine
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,8 +71,8 @@ class MainActivity : ComponentActivity() {
         alarmScheduler = AlarmScheduler(applicationContext)
         torchController = TorchController(applicationContext)
         headphoneGuard = HeadphoneRouteGuard(applicationContext)
+        previewAudioPlayer = HeadphoneOnlyAlarmPlayer(applicationContext, headphoneGuard)
         vibrationEngine = MicroVibrationEngine(applicationContext)
-        headphoneGuard.startMonitoring()
 
         setContent {
             DawnWakeTheme {
@@ -77,10 +82,23 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        previewAudioPlayer.stop()
         torchController.turnOff()
         vibrationEngine.stop()
         headphoneGuard.stopMonitoring()
         super.onDestroy()
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val name = cursor.getString(0)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "已导入音频"
     }
 
     @Composable
@@ -94,25 +112,21 @@ class MainActivity : ComponentActivity() {
         val headphoneStatus by headphoneGuard.status.collectAsState()
 
         var guardSnapshot by remember { mutableStateOf(PermissionGuardHelper.inspect(this)) }
+        var mediaVolPct by remember { mutableIntStateOf(previewAudioPlayer.currentMediaVolumePercent()) }
+        var isPreviewPlaying by remember { mutableStateOf(false) }
         var selectedTab by remember { mutableIntStateOf(0) }
+
+        val stopPreview: () -> Unit = {
+            previewAudioPlayer.stop()
+            vibrationEngine.stop()
+            isPreviewPlaying = false
+        }
 
         val permissionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission()
         ) {
             guardSnapshot = PermissionGuardHelper.inspect(this)
             headphoneGuard.refresh()
-        }
-
-        // 从系统设置页返回时自动刷新体检状态与耳机状态
-        DisposableEffect(lifecycleOwner) {
-            val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) {
-                    guardSnapshot = PermissionGuardHelper.inspect(this@MainActivity)
-                    headphoneGuard.refresh()
-                }
-            }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
         val saveAndSchedule: (WakeAlarmConfig) -> Unit = { updated ->
@@ -126,6 +140,74 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        val audioPickerLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri != null) {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val fileName = resolveDisplayName(uri)
+                stopPreview()
+                saveAndSchedule(
+                    config.copy(
+                        soundPreset = AlarmSoundPreset.CUSTOM_MP3,
+                        customAudioUri = uri.toString(),
+                        customAudioName = fileName
+                    )
+                )
+            }
+        }
+
+        val togglePreviewSound: () -> Unit = {
+            if (isPreviewPlaying) {
+                stopPreview()
+            } else if (headphoneGuard.isConnectedNow()) {
+                isPreviewPlaying = true
+                if (config.microVibrationEnabled) {
+                    vibrationEngine.startWakeVibration(
+                        scope = scope,
+                        mode = config.vibrationMode,
+                        amplitude = config.vibrationAmplitude
+                    )
+                }
+                previewAudioPlayer.start(
+                    scope = scope,
+                    preset = config.soundPreset,
+                    customAudioUri = config.customAudioUri,
+                    fadeInSeconds = 2,
+                    autoVolumePercent = 0,
+                    onMelodyEnergy = { energy ->
+                        if (config.microVibrationEnabled) {
+                            vibrationEngine.feedMelodyEnergy(energy)
+                        }
+                    }
+                )
+            }
+        }
+
+        DisposableEffect(lifecycleOwner) {
+            headphoneGuard.startMonitoring(onHeadphoneLost = {
+                stopPreview()
+            })
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    guardSnapshot = PermissionGuardHelper.inspect(this@MainActivity)
+                    headphoneGuard.refresh()
+                    mediaVolPct = previewAudioPlayer.currentMediaVolumePercent()
+                } else if (event == Lifecycle.Event.ON_PAUSE) {
+                    stopPreview()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+
         Scaffold(
             containerColor = palette.surfaceBase,
             bottomBar = {
@@ -134,13 +216,16 @@ class MainActivity : ComponentActivity() {
                 ) {
                     val tabs = listOf(
                         Triple(0, "闹钟", Icons.Rounded.Alarm),
-                        Triple(1, "调光测试", Icons.Rounded.FlashlightOn),
+                        Triple(1, "设备自测", Icons.Rounded.Tune),
                         Triple(2, "次日守护", Icons.Rounded.Shield)
                     )
                     tabs.forEach { (idx, label, icon) ->
                         NavigationBarItem(
                             selected = selectedTab == idx,
-                            onClick = { selectedTab = idx },
+                            onClick = {
+                                if (selectedTab != idx) stopPreview()
+                                selectedTab = idx
+                            },
                             icon = { Icon(icon, contentDescription = label) },
                             label = { Text(label) },
                             colors = NavigationBarItemDefaults.colors(
@@ -166,8 +251,21 @@ class MainActivity : ComponentActivity() {
                         runtimeState = runtimeState,
                         torchInfo = torchController.hardwareInfo,
                         headphoneStatus = headphoneStatus,
+                        mediaVolumePercent = mediaVolPct,
+                        isPreviewPlaying = isPreviewPlaying,
                         guardSnapshot = guardSnapshot,
-                        onUpdateConfig = saveAndSchedule,
+                        onUpdateConfig = { updated ->
+                            if (updated.soundPreset != config.soundPreset ||
+                                updated.vibrationMode != config.vibrationMode
+                            ) {
+                                stopPreview()
+                            }
+                            saveAndSchedule(updated)
+                        },
+                        onPickCustomAudio = {
+                            audioPickerLauncher.launch(arrayOf("audio/*"))
+                        },
+                        onTogglePreviewSound = togglePreviewSound,
                         onDismissActiveWake = {
                             startService(
                                 Intent(this@MainActivity, WakeForegroundService::class.java).apply {
@@ -175,7 +273,14 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
                         },
-                        onNavigateToGuard = { selectedTab = 2 }
+                        onNavigateToLab = {
+                            stopPreview()
+                            selectedTab = 1
+                        },
+                        onNavigateToGuard = {
+                            stopPreview()
+                            selectedTab = 2
+                        }
                     )
 
                     1 -> LightTestScreen(
@@ -183,8 +288,11 @@ class MainActivity : ComponentActivity() {
                         runtimeState = runtimeState,
                         torchInfo = torchController.hardwareInfo,
                         headphoneStatus = headphoneStatus,
+                        mediaVolumePercent = mediaVolPct,
+                        isPreviewPlaying = isPreviewPlaying,
                         onSetManualTorchLevel = { level -> torchController.setTorchLevel(level) },
                         onStart15SecDemo = {
+                            stopPreview()
                             ContextCompat.startForegroundService(
                                 this@MainActivity,
                                 Intent(this@MainActivity, WakeForegroundService::class.java).apply {
@@ -202,9 +310,18 @@ class MainActivity : ComponentActivity() {
                         onUpdateVibrationAmplitude = { amp ->
                             saveAndSchedule(config.copy(vibrationAmplitude = amp))
                         },
-                        onPlayQuietVibrationTest = { amp ->
-                            vibrationEngine.playQuietTest(amp)
-                        }
+                        onToggleVibrationChildLock = { locked ->
+                            saveAndSchedule(config.copy(vibrationChildLock = locked))
+                        },
+                        onPlayVibrationTest = {
+                            stopPreview()
+                            vibrationEngine.playPreviewTest(
+                                scope = scope,
+                                mode = config.vibrationMode,
+                                amplitude = config.vibrationAmplitude
+                            )
+                        },
+                        onTogglePreviewSound = togglePreviewSound
                     )
 
                     2 -> GuardCenterScreen(
