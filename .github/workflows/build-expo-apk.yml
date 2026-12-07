@@ -38,6 +38,10 @@ jobs:
         working-directory: expo-ui-demo
         run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
 
+      - name: Ensure Babel preset is resolvable
+        working-directory: expo-ui-demo
+        run: npm install --save-dev --no-audit --no-fund babel-preset-expo@~58.0.28
+
       - name: Inject Android package id
         working-directory: expo-ui-demo
         run: |
