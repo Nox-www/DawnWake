@@ -5,11 +5,13 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
+    "backgroundColor": "#090B10",
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": false
     },
     "android": {
+      "backgroundColor": "#090B10",
       "edgeToEdgeEnabled": true
     },
     "plugins": [

@@ -51,22 +51,22 @@ function DawnWakeAppShell() {
   const [demoProgress, setDemoProgress] = useState<number | null>(null);
   const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
 
-  const player = useAudioPlayer(null);
+  const player = useAudioPlayer(BUILTIN_SOUNDS[0].source);
   const demoTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const auraOpacity = useRef(new Animated.Value(0.72)).current;
+  const auraOpacity = useRef(new Animated.Value(0.65)).current;
 
   // 顶部日出光晕缓慢呼吸（滚动时从底部液态玻璃栏后方透出微光）
   useEffect(() => {
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(auraOpacity, {
-          toValue: 1,
+          toValue: 0.95,
           duration: 3800,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
         }),
         Animated.timing(auraOpacity, {
-          toValue: 0.62,
+          toValue: 0.50,
           duration: 3800,
           easing: Easing.inOut(Easing.sin),
           useNativeDriver: true,
@@ -165,27 +165,28 @@ function DawnWakeAppShell() {
     }, 200);
   };
 
-  const glowIntensity = demoProgress !== null ? 0.35 + demoProgress * 0.65 : manualTorchLevel > 0 ? 0.25 + manualTorchLevel * 0.18 : 0.48;
+  const glowIntensity =
+    demoProgress !== null
+      ? 0.45 + demoProgress * 0.55
+      : manualTorchLevel > 0
+        ? 0.35 + manualTorchLevel * 0.16
+        : 0.72;
 
   return (
     <View style={styles.root}>
       <StatusBar style="light" />
 
-      {/* 背景暗室日出光晕（从悬浮液态玻璃后方透出折射） */}
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.ambientAura,
-          { opacity: Animated.multiply(auraOpacity, glowIntensity) },
-        ]}
-      >
-        <LinearGradient
-          colors={['rgba(245, 166, 66, 0.36)', 'rgba(186, 88, 52, 0.14)', 'rgba(9, 11, 16, 0)']}
-          start={{ x: 0.5, y: 0 }}
-          end={{ x: 0.5, y: 1 }}
-          style={StyleSheet.absoluteFill}
-        />
-      </Animated.View>
+      {/* 背景暗室日出光晕（使用嵌套 opacity 避免 Animated.multiply 传数字在 RN New Arch 下崩溃） */}
+      <View pointerEvents="none" style={[styles.ambientAura, { opacity: glowIntensity }]}>
+        <Animated.View style={[StyleSheet.absoluteFill, { opacity: auraOpacity }]}>
+          <LinearGradient
+            colors={['rgba(245, 166, 66, 0.42)', 'rgba(186, 88, 52, 0.16)', 'rgba(9, 11, 16, 0)']}
+            start={{ x: 0.5, y: 0 }}
+            end={{ x: 0.5, y: 1 }}
+            style={StyleSheet.absoluteFill}
+          />
+        </Animated.View>
+      </View>
 
       <SafeAreaView style={{ flex: 1 }} edges={['top', 'left', 'right']}>
         {/* 顶部悬浮液态玻璃灵动胶囊（仅在 15 秒演示运行或手动试灯时浮出） */}
@@ -253,11 +254,41 @@ function DawnWakeAppShell() {
   );
 }
 
+class RootErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <View style={[styles.root, { justifyContent: 'center', padding: 24 }]}>
+          <Text style={[Type.sectionTitle, { color: Colors.cautionCoral }]}>渲染异常</Text>
+          <Text style={[Type.hint, { color: Colors.textSecondary, marginTop: 8 }]}>
+            {this.state.error.message}
+          </Text>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
-    <SafeAreaProvider>
-      <DawnWakeAppShell />
-    </SafeAreaProvider>
+    <RootErrorBoundary>
+      <SafeAreaProvider style={{ backgroundColor: Colors.bgBase }}>
+        <DawnWakeAppShell />
+      </SafeAreaProvider>
+    </RootErrorBoundary>
   );
 }
 
