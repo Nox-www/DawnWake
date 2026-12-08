@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { setAudioModeAsync, useAudioPlayer, AudioSource } from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
+import * as Haptics from 'expo-haptics';
+import { Ionicons } from '@expo/vector-icons';
 import {
   useFonts,
   PlusJakartaSans_300Light,
@@ -13,28 +15,22 @@ import {
   PlusJakartaSans_700Bold,
 } from '@expo-google-fonts/plus-jakarta-sans';
 import { BUILTIN_SOUNDS } from './src/data/sounds';
-import { DiffusedMeshBackground } from './src/components/DiffusedMeshBackground';
-import { FloatingGlassTabBar, GlassTabItem } from './src/components/LiquidGlass';
+import { TurrellHorizonCanvas } from './src/components/TurrellHorizonCanvas';
+import { InlineTimeDial } from './src/components/InlineTimeDial';
+import {
+  GlimmerConfig,
+  RhythmAndGuardDrawer,
+  SoundAndHapticsDrawer,
+} from './src/components/ObsidianDrawers';
 import { ScreenSunriseModal } from './src/components/ScreenSunriseModal';
-import { WakeConfigState, WakeScreen } from './src/screens/WakeScreen';
-import { DeviceTestScreen } from './src/screens/DeviceTestScreen';
-import { GuardScreen } from './src/screens/GuardScreen';
-import { FrostStudyScreen } from './src/screens/FrostStudyScreen';
-import { Colors, Type } from './src/theme/tokens';
+import { Palette, Typography } from './src/theme/skyspace';
 
-const TABS: GlassTabItem[] = [
-  { key: 'wake', label: '微光', icon: 'alarm-outline', activeIcon: 'alarm' },
-  { key: 'test', label: '设备自测', icon: 'options-outline', activeIcon: 'options' },
-  { key: 'guard', label: '次日守护', icon: 'shield-outline', activeIcon: 'shield-checkmark' },
-];
-
-function GlimmerAppShell() {
+function SkyspaceInstrumentShell() {
   const insets = useSafeAreaInsets();
-  const [activeTab, setActiveTab] = useState(0);
-  const [config, setConfig] = useState<WakeConfigState>({
+  const [config, setConfig] = useState<GlimmerConfig>({
     hour: 7,
     minute: 0,
-    enabled: true,
+    armed: true,
     repeatDays: [1, 2, 3, 4, 5],
     lightDurationMinutes: 30,
     curve: 'natural',
@@ -42,17 +38,16 @@ function GlimmerAppShell() {
     customMp3Name: null,
     customMp3Uri: null,
     headphoneOnlyAlarm: true,
-    autoHeadphoneVolume: 35,
     vibrationEnabled: true,
     vibrationMode: 'melody',
     vibrationAmplitude: 24,
     vibrationChildLock: false,
   });
 
+  const [soundDrawerOpen, setSoundDrawerOpen] = useState(false);
+  const [guardDrawerOpen, setGuardDrawerOpen] = useState(false);
+  const [sunriseVisible, setSunriseVisible] = useState(false);
   const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
-  const [sunriseModalVisible, setSunriseModalVisible] = useState(false);
-  const [sunriseDurationSec, setSunriseDurationSec] = useState(15);
-  const [studyMode, setStudyMode] = useState(true); // 默认先进入「磨砂玻璃材质示例」供验收
 
   const player = useAudioPlayer(BUILTIN_SOUNDS[0].source);
 
@@ -72,7 +67,6 @@ function GlimmerAppShell() {
     setPlayingSoundId(null);
   };
 
-  // 试听铃声无需连接耳机，直接播放 10 首内置高质量音频或自定义 MP3
   const previewSound = (soundId: string, customUri?: string | null) => {
     if (playingSoundId === soundId) {
       stopSound();
@@ -114,98 +108,165 @@ function GlimmerAppShell() {
     } catch {}
   };
 
-  const timeLabel = `${String(config.hour).padStart(2, '0')}:${String(config.minute).padStart(2, '0')}`;
+  const updateConfig = (patch: Partial<GlimmerConfig>) => {
+    setConfig((prev) => ({ ...prev, ...patch }));
+  };
 
-  if (studyMode) {
-    return (
-      <View style={styles.root}>
-        <StatusBar style="auto" />
-        <FrostStudyScreen
-          topInset={insets.top}
-          onEnterFullApp={() => setStudyMode(false)}
-          onStartScreenSunrise={() => {
-            stopSound();
-            setSunriseDurationSec(15);
-            setSunriseModalVisible(true);
-          }}
-        />
-        <ScreenSunriseModal
-          visible={sunriseModalVisible}
-          durationSeconds={sunriseDurationSec}
-          curve={config.curve}
-          alarmTimeLabel={timeLabel}
-          onReachPeak={() => previewSound(config.soundId, config.customMp3Uri)}
-          onClose={() => {
-            stopSound();
-            setSunriseModalVisible(false);
-          }}
-        />
-      </View>
-    );
-  }
+  const soundTitle =
+    config.soundId === 'custom_mp3'
+      ? config.customMp3Name ?? '自定义 MP3'
+      : BUILTIN_SOUNDS.find((s) => s.id === config.soundId)?.title ?? '晨曦电钢';
+
+  const timeLabel = `${String(config.hour).padStart(2, '0')}:${String(config.minute).padStart(2, '0')}`;
 
   return (
     <View style={styles.root}>
       <StatusBar style="light" />
 
-      {/* 「破晓微醺」4 色自然弥散渐变背景 */}
-      <DiffusedMeshBackground />
+      {/* 全屏 James Turrell 天光地平线背景（纯黑 OLED + 炽热日出光球） */}
+      <TurrellHorizonCanvas armed={config.armed} />
 
-      <SafeAreaView style={{ flex: 1 }} edges={['top', 'left', 'right']}>
-        {activeTab === 0 && (
-          <WakeScreen
-            config={config}
-            playingSoundId={playingSoundId}
-            onUpdate={(patch) => setConfig((prev) => ({ ...prev, ...patch }))}
-            onPreviewSound={previewSound}
-            onPickMp3={handlePickMp3}
-            onStartScreenSunriseDemo={() => {
-              stopSound();
-              setSunriseDurationSec(15);
-              setSunriseModalVisible(true);
-            }}
-            onGoToLab={() => setActiveTab(1)}
-            onGoToGuard={() => setActiveTab(2)}
+      {/* 顶部极简仪器栏 */}
+      <View style={[styles.topBar, { paddingTop: insets.top + 14 }]}>
+        <View style={styles.brandGroup}>
+          <Text style={[Typography.itemTitle, { color: Palette.ink, letterSpacing: 1.2 }]}>
+            微光
+          </Text>
+          <Text style={[Typography.micro, { color: Palette.inkFaint, marginLeft: 8 }]}>
+            GLIMMER
+          </Text>
+        </View>
+
+        <View style={styles.statusChip}>
+          <View
+            style={[
+              styles.statusDot,
+              { backgroundColor: config.armed ? Palette.solar : Palette.inkFaint },
+            ]}
           />
-        )}
+          <Text
+            style={[
+              Typography.micro,
+              { color: config.armed ? Palette.ink : Palette.inkFaint, marginLeft: 6 },
+            ]}
+          >
+            {config.armed ? 'ARMED' : 'STANDBY'}
+          </Text>
+        </View>
+      </View>
 
-        {activeTab === 1 && (
-          <DeviceTestScreen
-            config={config}
-            playingSoundId={playingSoundId}
-            onStartScreenSunriseDemo={(sec) => {
-              stopSound();
-              setSunriseDurationSec(sec);
-              setSunriseModalVisible(true);
-            }}
-            onUpdate={(patch) => setConfig((prev) => ({ ...prev, ...patch }))}
-            onTogglePreviewSound={() => previewSound(config.soundId, config.customMp3Uri)}
-          />
-        )}
+      {/* 中央绝对主角：无弹窗、原地直调的 92px 巨型天光时钟 */}
+      <View style={styles.centerStage}>
+        <InlineTimeDial
+          hour={config.hour}
+          minute={config.minute}
+          armed={config.armed}
+          lightDurationMinutes={config.lightDurationMinutes}
+          onChangeTime={(h, m) => updateConfig({ hour: h, minute: m, armed: true })}
+        />
 
-        {activeTab === 2 && <GuardScreen />}
-      </SafeAreaView>
+        {/* 一行极简光学遥测胶囊 + 15 秒全屏屏幕日出实测入口 */}
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+            stopSound();
+            setSunriseVisible(true);
+          }}
+          style={({ pressed }) => [styles.sunriseTestPill, pressed && { opacity: 0.78 }]}
+        >
+          <Ionicons name="sunny" size={14} color={Palette.solar} />
+          <Text style={[Typography.caption, { color: Palette.ink, marginLeft: 7 }]}>
+            15 秒全屏实测屏幕日出
+          </Text>
+          <Ionicons name="arrow-forward" size={13} color={Palette.inkMuted} style={{ marginLeft: 6 }} />
+        </Pressable>
 
-      {/* 底部悬浮柔光玻璃药丸导航栏 */}
-      <FloatingGlassTabBar
-        tabs={TABS}
-        activeIndex={activeTab}
-        onSelect={setActiveTab}
-        bottomInset={insets.bottom}
-      />
+        <Text style={[Typography.caption, { color: Palette.inkFaint, marginTop: 14 }]}>
+          {soundTitle} · 振幅 {config.vibrationAmplitude}
+          {config.vibrationChildLock ? ' (锁)' : ''} · {config.headphoneOnlyAlarm ? '仅耳机' : '不限输出'}
+        </Text>
+      </View>
 
-      {/* 全屏屏幕日出光实测（真实调节屏幕亮度 + 1600K→5600K 色温渐变） */}
-      <ScreenSunriseModal
-        visible={sunriseModalVisible}
-        durationSeconds={sunriseDurationSec}
-        curve={config.curve}
-        alarmTimeLabel={timeLabel}
-        onReachPeak={() => {
-          previewSound(config.soundId, config.customMp3Uri);
-        }}
+      {/* 底部雕塑感实体仪器控制坞（彻底抛弃传统 3-Tab 导航栏） */}
+      <View style={[styles.instrumentDock, { paddingBottom: Math.max(insets.bottom, 22) }]}>
+        {/* 左键：音律与震动抽屉 */}
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            setSoundDrawerOpen(true);
+          }}
+          style={({ pressed }) => [styles.sideDialBtn, pressed && styles.btnPressed]}
+        >
+          <Ionicons name="musical-notes-outline" size={20} color={Palette.ink} />
+          <Text style={[Typography.micro, { color: Palette.inkMuted, marginTop: 5 }]}>音律</Text>
+        </Pressable>
+
+        {/* 中央巨型光环主开关（ARM / STANDBY） */}
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+            updateConfig({ armed: !config.armed });
+          }}
+          style={({ pressed }) => [
+            styles.armRing,
+            config.armed && styles.armRingActive,
+            pressed && { transform: [{ scale: 0.94 }] },
+          ]}
+          accessibilityLabel={config.armed ? '关闭闹钟' : '开启闹钟'}
+        >
+          <View style={[styles.armCore, config.armed && styles.armCoreActive]}>
+            <Ionicons
+              name={config.armed ? 'sunny' : 'moon-outline'}
+              size={26}
+              color={config.armed ? Palette.void : Palette.inkMuted}
+            />
+          </View>
+        </Pressable>
+
+        {/* 右键：节律与 ColorOS 守护抽屉 */}
+        <Pressable
+          onPress={() => {
+            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            setGuardDrawerOpen(true);
+          }}
+          style={({ pressed }) => [styles.sideDialBtn, pressed && styles.btnPressed]}
+        >
+          <Ionicons name="options-outline" size={20} color={Palette.ink} />
+          <Text style={[Typography.micro, { color: Palette.inkMuted, marginTop: 5 }]}>节律</Text>
+        </Pressable>
+      </View>
+
+      {/* 精密黑曜石抽屉（纯黑哑光高对比度，绝不糊字） */}
+      <SoundAndHapticsDrawer
+        visible={soundDrawerOpen}
+        config={config}
+        playingSoundId={playingSoundId}
         onClose={() => {
           stopSound();
-          setSunriseModalVisible(false);
+          setSoundDrawerOpen(false);
+        }}
+        onUpdate={updateConfig}
+        onPreviewSound={previewSound}
+        onPickMp3={handlePickMp3}
+      />
+
+      <RhythmAndGuardDrawer
+        visible={guardDrawerOpen}
+        config={config}
+        onClose={() => setGuardDrawerOpen(false)}
+        onUpdate={updateConfig}
+      />
+
+      {/* 全屏 1600K→5600K 真实亮度屏幕日出 */}
+      <ScreenSunriseModal
+        visible={sunriseVisible}
+        durationSeconds={15}
+        curve={config.curve}
+        alarmTimeLabel={timeLabel}
+        onReachPeak={() => previewSound(config.soundId, config.customMp3Uri)}
+        onClose={() => {
+          stopSound();
+          setSunriseVisible(false);
         }}
       />
     </View>
@@ -229,8 +290,8 @@ class RootErrorBoundary extends React.Component<
     if (this.state.error) {
       return (
         <View style={[styles.root, { justifyContent: 'center', padding: 24 }]}>
-          <Text style={[Type.sectionTitle, { color: Colors.cautionCoral }]}>渲染异常</Text>
-          <Text style={[Type.hint, { color: Colors.textSecondary, marginTop: 8 }]}>
+          <Text style={[Typography.sheetTitle, { color: Palette.signalRed }]}>渲染异常</Text>
+          <Text style={[Typography.caption, { color: Palette.inkMuted, marginTop: 8 }]}>
             {this.state.error.message}
           </Text>
         </View>
@@ -255,8 +316,8 @@ export default function App() {
 
   return (
     <RootErrorBoundary>
-      <SafeAreaProvider style={{ backgroundColor: Colors.meshBase }}>
-        <GlimmerAppShell />
+      <SafeAreaProvider style={{ backgroundColor: Palette.void }}>
+        <SkyspaceInstrumentShell />
       </SafeAreaProvider>
     </RootErrorBoundary>
   );
@@ -265,6 +326,95 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: Colors.meshBase,
+    backgroundColor: Palette.void,
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 24,
+  },
+  brandGroup: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+  },
+  statusChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    borderWidth: 0.75,
+    borderColor: Palette.hairline,
+    backgroundColor: 'rgba(255, 246, 232, 0.04)',
+  },
+  statusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  centerStage: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    paddingBottom: 24,
+  },
+  sunriseTestPill: {
+    marginTop: 34,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255, 154, 60, 0.12)',
+    borderWidth: 0.75,
+    borderColor: 'rgba(255, 154, 60, 0.42)',
+  },
+  instrumentDock: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 38,
+    paddingTop: 10,
+  },
+  sideDialBtn: {
+    width: 62,
+    height: 62,
+    borderRadius: 31,
+    backgroundColor: Palette.chassis,
+    borderWidth: 0.75,
+    borderColor: Palette.hairlineStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  btnPressed: {
+    backgroundColor: Palette.chassisRaised,
+    transform: [{ scale: 0.95 }],
+  },
+  armRing: {
+    width: 82,
+    height: 82,
+    borderRadius: 41,
+    borderWidth: 1,
+    borderColor: Palette.hairlineStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255, 246, 232, 0.03)',
+  },
+  armRingActive: {
+    borderColor: 'rgba(255, 154, 60, 0.72)',
+    backgroundColor: 'rgba(255, 154, 60, 0.14)',
+  },
+  armCore: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: Palette.chassisRaised,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  armCoreActive: {
+    backgroundColor: Palette.solar,
   },
 });
