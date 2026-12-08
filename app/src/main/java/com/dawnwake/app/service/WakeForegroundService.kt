@@ -13,6 +13,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.dawnwake.app.DawnWakeApp
 import com.dawnwake.app.data.AlarmRepository
+import com.dawnwake.app.data.LightSourceMode
 import com.dawnwake.app.data.WakeAlarmConfig
 import com.dawnwake.app.data.WakePhase
 import com.dawnwake.app.data.WakeRuntimeState
@@ -37,12 +38,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * 光唤醒核心前台服务
- *
- * 1. 持有 CPU WakeLock，在闹钟前按生物钟曲线逐步提高手电筒档位（1 -> 2 -> 3 -> 4）。
- * 2. 到达闹钟正点时保持峰值亮度，弹出全屏唤醒页，仅在耳机连接时播放内置/MP3 铃声，
- *    并将实时旋律能量推送给线性马达实现「跟随旋律震动」。
- * 3. 支持 5 分钟小睡（手电筒退回低档微光，5 分钟后重新唤醒）。
+ * 微光核心前台服务（支持默认「屏幕日出光 1600K→5600K」与可选「手电筒 4 档光」）
  */
 class WakeForegroundService : Service() {
 
@@ -78,7 +74,7 @@ class WakeForegroundService : Service() {
                 isDemoSession = false
                 val targetMillis = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_TARGET_ALARM_MILLIS, 0L)
                 val startMillis = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_LIGHT_START_MILLIS, System.currentTimeMillis())
-                startAsForeground(buildNotification("晨曦光唤醒已启动", "正在以 1 档微光温和唤醒...", fullScreen = false))
+                startAsForeground(buildNotification("微光日出已启动", "正在执行无级屏幕日出唤醒...", fullScreen = true))
                 acquireWakeLock(timeoutMs = 75 * 60 * 1000L)
                 serviceScope.launch {
                     val config = repository.getAlarmConfig()
@@ -91,7 +87,7 @@ class WakeForegroundService : Service() {
                     return START_NOT_STICKY
                 }
                 isDemoSession = false
-                startAsForeground(buildNotification("晨曦光唤醒 · 到达时间", "已达峰值亮度，点击关闭", fullScreen = true))
+                startAsForeground(buildNotification("微光 · 到达唤醒时间", "已达日出峰值，点击关闭", fullScreen = true))
                 acquireWakeLock(timeoutMs = 20 * 60 * 1000L)
                 serviceScope.launch {
                     val config = repository.getAlarmConfig()
@@ -101,13 +97,7 @@ class WakeForegroundService : Service() {
 
             ACTION_START_DEMO -> {
                 isDemoSession = true
-                startAsForeground(
-                    buildNotification(
-                        "日出光唤醒演示中（15秒）",
-                        "正在模拟 1 → ${torchController.hardwareInfo.maxStrengthLevel} 档渐亮",
-                        fullScreen = false
-                    )
-                )
+                startAsForeground(buildNotification("微光 · 15 秒屏幕日出演示", "1600K 深红 → 5600K 晨白", fullScreen = true))
                 acquireWakeLock(timeoutMs = 2 * 60 * 1000L)
                 serviceScope.launch {
                     val config = repository.getAlarmConfig()
@@ -116,13 +106,8 @@ class WakeForegroundService : Service() {
                 }
             }
 
-            ACTION_SNOOZE -> {
-                startFiveMinuteSnooze()
-            }
-
-            ACTION_DISMISS -> {
-                dismissAllAndStop()
-            }
+            ACTION_SNOOZE -> startFiveMinuteSnooze()
+            ACTION_DISMISS -> dismissAllAndStop()
         }
         return START_NOT_STICKY
     }
@@ -137,6 +122,13 @@ class WakeForegroundService : Service() {
         }
         val effectiveStart = startMillis.coerceAtMost(effectiveTarget - 1_000L)
         val totalSpanMs = (effectiveTarget - effectiveStart).coerceAtLeast(1_000L)
+
+        // 屏幕日出模式：启光瞬间立即点亮锁屏全屏画布
+        if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
+            launchWakeActivity()
+        }
+
+        val tickMs = if (isDemoSession) 120L else 1000L
 
         rampJob = serviceScope.launch {
             var lastAppliedLevel = -1
@@ -153,7 +145,7 @@ class WakeForegroundService : Service() {
                     curveType = config.curveType
                 )
 
-                if (targetLevel != lastAppliedLevel) {
+                if (config.lightSourceMode == LightSourceMode.TORCH_FLASH && targetLevel != lastAppliedLevel) {
                     torchController.setTorchLevel(targetLevel)
                     lastAppliedLevel = targetLevel
                 }
@@ -164,25 +156,33 @@ class WakeForegroundService : Service() {
                     progress = progress,
                     currentTorchLevel = targetLevel,
                     maxTorchLevel = maxLevel,
+                    lightSourceMode = config.lightSourceMode,
+                    curveType = config.curveType,
                     headphoneConnected = hp.isConnected,
                     headphoneName = hp.deviceName,
                     alarmTimeLabel = if (isDemoSession) "15秒演示" else config.formattedTime(),
                     remainingSecondsToAlarm = remainingSec
                 )
 
-                val minLeft = remainingSec / 60
-                val secLeft = remainingSec % 60
-                val timeStr = if (minLeft > 0) "${minLeft}分${secLeft}秒" else "${secLeft}秒"
-                updateNotification(
-                    buildNotification(
-                        title = "晨曦光唤醒 · 第 $targetLevel / $maxLevel 档",
-                        body = "距离闹钟还有 $timeStr · ${if (hp.isConnected) "耳机已就绪" else "未接耳机将保持静音"}",
-                        fullScreen = false
+                if (!isDemoSession) {
+                    val minLeft = remainingSec / 60
+                    val secLeft = remainingSec % 60
+                    val timeStr = if (minLeft > 0) "${minLeft}分${secLeft}秒" else "${secLeft}秒"
+                    updateNotification(
+                        buildNotification(
+                            title = if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
+                                "微光屏幕日出 · ${(progress * 100).toInt()}%"
+                            } else {
+                                "微光手电筒 · 第 $targetLevel / $maxLevel 档"
+                            },
+                            body = "距离闹钟还有 $timeStr · ${if (hp.isConnected) "耳机已就绪" else "未接耳机将保持静音"}",
+                            fullScreen = false
+                        )
                     )
-                )
+                }
 
                 if (now >= effectiveTarget) break
-                delay(1000L)
+                delay(tickMs)
             }
 
             enterPeakAlarmPhase(config)
@@ -191,7 +191,9 @@ class WakeForegroundService : Service() {
 
     private fun enterPeakAlarmPhase(config: WakeAlarmConfig) {
         val maxLevel = torchController.hardwareInfo.maxStrengthLevel
-        torchController.setTorchLevel(maxLevel)
+        if (config.lightSourceMode == LightSourceMode.TORCH_FLASH) {
+            torchController.setTorchLevel(maxLevel)
+        }
 
         val hp = headphoneGuard.refresh()
         _runtimeState.value = WakeRuntimeState(
@@ -199,13 +201,14 @@ class WakeForegroundService : Service() {
             progress = 1f,
             currentTorchLevel = maxLevel,
             maxTorchLevel = maxLevel,
+            lightSourceMode = config.lightSourceMode,
+            curveType = config.curveType,
             headphoneConnected = hp.isConnected,
             headphoneName = hp.deviceName,
-            alarmTimeLabel = if (isDemoSession) "演示峰值" else config.formattedTime(),
+            alarmTimeLabel = if (isDemoSession) "日出达峰" else config.formattedTime(),
             remainingSecondsToAlarm = 0
         )
 
-        // 1. 启动震动引擎（支持跟随旋律实时变频）
         if (config.microVibrationEnabled) {
             vibrationEngine.startWakeVibration(
                 scope = serviceScope,
@@ -214,7 +217,6 @@ class WakeForegroundService : Service() {
             )
         }
 
-        // 2. 仅耳机媒体通道音频（无耳机时绝对静音；有耳机时同步推送旋律能量给马达）
         if (config.headphoneAudioEnabled && hp.isConnected) {
             audioPlayer.start(
                 scope = serviceScope,
@@ -222,6 +224,7 @@ class WakeForegroundService : Service() {
                 customAudioUri = config.customAudioUri,
                 fadeInSeconds = if (isDemoSession) 4 else config.audioFadeInSeconds,
                 autoVolumePercent = config.autoHeadphoneVolumePercent,
+                allowSpeakerForPreview = false,
                 onMelodyEnergy = { energy ->
                     if (config.microVibrationEnabled) {
                         vibrationEngine.feedMelodyEnergy(energy)
@@ -230,21 +233,15 @@ class WakeForegroundService : Service() {
             )
         }
 
-        // 3. 弹出锁屏全屏唤醒界面
         updateNotification(
             buildNotification(
                 title = "早安 · ${config.label}",
-                body = if (hp.isConnected) "手电筒峰值 · 耳机播放中" else "手电筒峰值 · 未接耳机已保持静音",
+                body = if (hp.isConnected) "日出已达峰值 · 耳机轻柔响铃中" else "日出已达峰值 · 未接耳机已保持静音",
                 fullScreen = true
             )
         )
 
-        val activityIntent = Intent(this, WakeAlarmActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        runCatching { startActivity(activityIntent) }
+        launchWakeActivity()
     }
 
     private fun startFiveMinuteSnooze() {
@@ -252,22 +249,25 @@ class WakeForegroundService : Service() {
         audioPlayer.stop()
         vibrationEngine.stop()
 
-        // 小睡期间手电筒降回 1 档微光，保持温和清醒感而不刺眼
-        torchController.setTorchLevel(1)
         val maxLevel = torchController.hardwareInfo.maxStrengthLevel
         val snoozeMs = 5 * 60_000L
         val target = System.currentTimeMillis() + snoozeMs
 
         rampJob = serviceScope.launch {
             val config = repository.getAlarmConfig()
+            if (config.lightSourceMode == LightSourceMode.TORCH_FLASH) {
+                torchController.setTorchLevel(1)
+            }
             while (isActive) {
                 val remSec = ((target - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L).toInt()
                 val hp = headphoneGuard.refresh()
                 _runtimeState.value = WakeRuntimeState(
                     phase = WakePhase.LIGHT_RAMPING,
-                    progress = 1f - (remSec.toFloat() / 300f).coerceIn(0f, 1f),
+                    progress = 0.25f,
                     currentTorchLevel = 1,
                     maxTorchLevel = maxLevel,
+                    lightSourceMode = config.lightSourceMode,
+                    curveType = config.curveType,
                     headphoneConnected = hp.isConnected,
                     headphoneName = hp.deviceName,
                     alarmTimeLabel = "小睡中",
@@ -277,7 +277,7 @@ class WakeForegroundService : Service() {
                 val sec = remSec % 60
                 updateNotification(
                     buildNotification(
-                        title = "小睡 5 分钟 · 保持 1 档微光",
+                        title = "小睡 5 分钟 · 保持微光",
                         body = "还有 ${min}分${sec}秒 再次唤醒",
                         fullScreen = false
                     )
@@ -317,6 +317,15 @@ class WakeForegroundService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
+    }
+
+    private fun launchWakeActivity() {
+        val activityIntent = Intent(this, WakeAlarmActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        runCatching { startActivity(activityIntent) }
     }
 
     private fun updateHeadphoneInState() {
@@ -380,7 +389,7 @@ class WakeForegroundService : Service() {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(if (fullScreen) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_LOW)
             .setContentIntent(contentPending)
-            .addAction(0, "关闭光唤醒", dismissPending)
+            .addAction(0, "关闭微光", dismissPending)
             .setSilent(true)
 
         if (fullScreen) {
@@ -392,7 +401,7 @@ class WakeForegroundService : Service() {
     private fun acquireWakeLock(timeoutMs: Long) {
         releaseWakeLock()
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DawnWake:SunriseService").apply {
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Glimmer:SunriseService").apply {
             setReferenceCounted(false)
             acquire(timeoutMs)
         }

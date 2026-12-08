@@ -22,6 +22,7 @@ class AlarmRepository(private val context: Context) {
         val MINUTE = intPreferencesKey("alarm_minute")
         val ENABLED = booleanPreferencesKey("alarm_enabled")
         val REPEAT_DAYS = stringSetPreferencesKey("alarm_repeat_days")
+        val LIGHT_SOURCE = stringPreferencesKey("light_source_mode")
         val LIGHT_DURATION = intPreferencesKey("light_duration_min")
         val CURVE_TYPE = stringPreferencesKey("light_curve_type")
         val HEADPHONE_AUDIO = booleanPreferencesKey("headphone_audio")
@@ -43,13 +44,17 @@ class AlarmRepository(private val context: Context) {
             ?.toSet()
             ?: setOf(1, 2, 3, 4, 5)
 
+        val lightSource = prefs[Keys.LIGHT_SOURCE]
+            ?.let { runCatching { LightSourceMode.valueOf(it) }.getOrNull() }
+            ?: LightSourceMode.SCREEN_SUNRISE
+
         val curve = prefs[Keys.CURVE_TYPE]
             ?.let { runCatching { LightCurveType.valueOf(it) }.getOrNull() }
             ?: LightCurveType.NATURAL_SUNRISE
 
         val soundPreset = prefs[Keys.SOUND_PRESET]
             ?.let { runCatching { AlarmSoundPreset.valueOf(it) }.getOrNull() }
-            ?: AlarmSoundPreset.DAWN_CHIME
+            ?: AlarmSoundPreset.RHODES_DAWN
 
         val vibrationMode = prefs[Keys.VIBRATION_MODE]
             ?.let { runCatching { VibrationPatternMode.valueOf(it) }.getOrNull() }
@@ -61,6 +66,7 @@ class AlarmRepository(private val context: Context) {
             minute = prefs[Keys.MINUTE] ?: 0,
             enabled = prefs[Keys.ENABLED] ?: false,
             repeatDays = repeatSet,
+            lightSourceMode = lightSource,
             lightDurationMinutes = prefs[Keys.LIGHT_DURATION] ?: 30,
             curveType = curve,
             headphoneAudioEnabled = prefs[Keys.HEADPHONE_AUDIO] ?: true,
@@ -73,7 +79,7 @@ class AlarmRepository(private val context: Context) {
             vibrationMode = vibrationMode,
             vibrationAmplitude = (prefs[Keys.VIBRATION_AMPLITUDE] ?: 24).coerceIn(10, 255),
             vibrationChildLock = prefs[Keys.VIBRATION_CHILD_LOCK] ?: false,
-            label = prefs[Keys.LABEL] ?: "晨曦唤醒"
+            label = prefs[Keys.LABEL] ?: "微光唤醒"
         )
     }
 
@@ -85,6 +91,7 @@ class AlarmRepository(private val context: Context) {
             prefs[Keys.MINUTE] = config.minute.coerceIn(0, 59)
             prefs[Keys.ENABLED] = config.enabled
             prefs[Keys.REPEAT_DAYS] = config.repeatDays.map { it.toString() }.toSet()
+            prefs[Keys.LIGHT_SOURCE] = config.lightSourceMode.name
             prefs[Keys.LIGHT_DURATION] = config.lightDurationMinutes.coerceIn(5, 60)
             prefs[Keys.CURVE_TYPE] = config.curveType.name
             prefs[Keys.HEADPHONE_AUDIO] = config.headphoneAudioEnabled

@@ -1,5 +1,7 @@
 package com.dawnwake.app.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -8,6 +10,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -24,6 +27,8 @@ data class DawnPalette(
     val separator: Color,
     val dawnAmber: Color,
     val dawnAmberSoft: Color,
+    val sunCore: Color,
+    val sunMid: Color,
     val safeSage: Color,
     val safeSageSoft: Color,
     val cautionCoral: Color,
@@ -31,73 +36,80 @@ data class DawnPalette(
     val isDark: Boolean
 )
 
-private val DarkDawnPalette = DawnPalette(
-    surfaceBase = Color(0xFF0D0E12),      // 卧室夜间友好靛黑
-    surfaceElevated = Color(0xFF171920),  // 卡片抬升层
-    surfaceTertiary = Color(0xFF222530),  // 控件底色
-    textPrimary = Color(0xFFF2EFE9),      // 柔暖白，对 Base 对比度 16.4:1
-    textSecondary = Color(0xFF9E9A93),    // 暖灰，对 Elevated 对比度 6.3:1
-    separator = Color(0xFF2A2D38),
-    dawnAmber = Color(0xFFF5A642),        // 晨曦琥珀主色
-    dawnAmberSoft = Color(0x26F5A642),
-    safeSage = Color(0xFF5BC489),         // 就绪 / 耳机已连
-    safeSageSoft = Color(0x245BC489),
-    cautionCoral = Color(0xFFF07B67),     // 缺失关键权限提示
-    cautionCoralSoft = Color(0x24F07B67),
+// 黑夜模式：深蓝夜空基底（#070D1C），恒定不闪烁
+private val NightBluePalette = DawnPalette(
+    surfaceBase = Color(0xFF070D1C),
+    surfaceElevated = Color(0xFF0E172E),
+    surfaceTertiary = Color(0xFF162240),
+    textPrimary = Color(0xFFFAF5EC),
+    textSecondary = Color(0xFF9AA7C2),
+    separator = Color(0x26FAF5EC),
+    dawnAmber = Color(0xFFFF9A3C),
+    dawnAmberSoft = Color(0x28FF9A3C),
+    sunCore = Color(0xFFFFE7C2),
+    sunMid = Color(0xFFFF9A3C),
+    safeSage = Color(0xFF4ADE80),
+    safeSageSoft = Color(0x244ADE80),
+    cautionCoral = Color(0xFFFF6B57),
+    cautionCoralSoft = Color(0x24FF6B57),
     isDark = true
 )
 
-private val LightDawnPalette = DawnPalette(
-    surfaceBase = Color(0xFFF7F5F0),      // 晨纸暖白
+// 白天模式：晨雾浅暖白基底，高对比度深墨蓝字
+private val MorningDayPalette = DawnPalette(
+    surfaceBase = Color(0xFFF4F1EA),
     surfaceElevated = Color(0xFFFFFFFF),
-    surfaceTertiary = Color(0xFFECE8E0),
-    textPrimary = Color(0xFF181715),      // 对比度 16.5:1
-    textSecondary = Color(0xFF5E5B55),    // 对比度 6.2:1
-    separator = Color(0xFFE2DDD4),
-    dawnAmber = Color(0xFFC96A0A),        // 浅色背景深琥珀，对比度 4.6:1
-    dawnAmberSoft = Color(0x1FC96A0A),
-    safeSage = Color(0xFF1D7A47),         // 对比度 5.2:1
-    safeSageSoft = Color(0x1A1D7A47),
-    cautionCoral = Color(0xFFC63D2A),     // 对比度 5.4:1
-    cautionCoralSoft = Color(0x1AC63D2A),
+    surfaceTertiary = Color(0xFFEAE5DC),
+    textPrimary = Color(0xFF121A2B),
+    textSecondary = Color(0xFF566075),
+    separator = Color(0x1F121A2B),
+    dawnAmber = Color(0xFFD96D18),
+    dawnAmberSoft = Color(0x20D96D18),
+    sunCore = Color(0xFFFFD8A3),
+    sunMid = Color(0xFFF5A352),
+    safeSage = Color(0xFF168A4A),
+    safeSageSoft = Color(0x1C168A4A),
+    cautionCoral = Color(0xFFD14332),
+    cautionCoralSoft = Color(0x1CD14332),
     isDark = false
 )
 
-val LocalDawnPalette = staticCompositionLocalOf { DarkDawnPalette }
+val LocalDawnPalette = staticCompositionLocalOf { NightBluePalette }
 
 private val DawnTypography = Typography(
     displayLarge = TextStyle(
-        fontSize = 56.sp,
-        lineHeight = 62.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-1.5).sp,
+        fontSize = 86.sp,
+        lineHeight = 92.sp,
+        fontWeight = FontWeight.Light,
+        letterSpacing = (-3.0).sp,
         fontFeatureSettings = "tnum"
     ),
     headlineMedium = TextStyle(
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = (-0.3).sp
     ),
     titleMedium = TextStyle(
-        fontSize = 17.sp,
+        fontSize = 16.sp,
         lineHeight = 22.sp,
         fontWeight = FontWeight.SemiBold
     ),
     bodyLarge = TextStyle(
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        fontWeight = FontWeight.Normal
+        fontSize = 15.sp,
+        lineHeight = 21.sp,
+        fontWeight = FontWeight.Medium
     ),
     bodyMedium = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        fontSize = 12.sp,
+        lineHeight = 18.sp,
         fontWeight = FontWeight.Normal
     ),
     labelMedium = TextStyle(
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        fontWeight = FontWeight.Medium
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.8.sp
     )
 )
 
@@ -106,34 +118,70 @@ fun DawnWakeTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
-    val palette = if (darkTheme) DarkDawnPalette else LightDawnPalette
+    val target = if (darkTheme) NightBluePalette else MorningDayPalette
+    val animSpec = tween<Color>(durationMillis = 650)
+
+    // 仅在黑夜模式与白天模式切换时自然平滑过渡颜色，常态下亮度恒定无波动
+    val surfaceBase by animateColorAsState(target.surfaceBase, animSpec, label = "surfaceBase")
+    val surfaceElevated by animateColorAsState(target.surfaceElevated, animSpec, label = "surfaceElevated")
+    val surfaceTertiary by animateColorAsState(target.surfaceTertiary, animSpec, label = "surfaceTertiary")
+    val textPrimary by animateColorAsState(target.textPrimary, animSpec, label = "textPrimary")
+    val textSecondary by animateColorAsState(target.textSecondary, animSpec, label = "textSecondary")
+    val separator by animateColorAsState(target.separator, animSpec, label = "separator")
+    val dawnAmber by animateColorAsState(target.dawnAmber, animSpec, label = "dawnAmber")
+    val dawnAmberSoft by animateColorAsState(target.dawnAmberSoft, animSpec, label = "dawnAmberSoft")
+    val sunCore by animateColorAsState(target.sunCore, animSpec, label = "sunCore")
+    val sunMid by animateColorAsState(target.sunMid, animSpec, label = "sunMid")
+    val safeSage by animateColorAsState(target.safeSage, animSpec, label = "safeSage")
+    val safeSageSoft by animateColorAsState(target.safeSageSoft, animSpec, label = "safeSageSoft")
+    val cautionCoral by animateColorAsState(target.cautionCoral, animSpec, label = "cautionCoral")
+    val cautionCoralSoft by animateColorAsState(target.cautionCoralSoft, animSpec, label = "cautionCoralSoft")
+
+    val animatedPalette = DawnPalette(
+        surfaceBase = surfaceBase,
+        surfaceElevated = surfaceElevated,
+        surfaceTertiary = surfaceTertiary,
+        textPrimary = textPrimary,
+        textSecondary = textSecondary,
+        separator = separator,
+        dawnAmber = dawnAmber,
+        dawnAmberSoft = dawnAmberSoft,
+        sunCore = sunCore,
+        sunMid = sunMid,
+        safeSage = safeSage,
+        safeSageSoft = safeSageSoft,
+        cautionCoral = cautionCoral,
+        cautionCoralSoft = cautionCoralSoft,
+        isDark = darkTheme
+    )
+
     val colorScheme = if (darkTheme) {
         darkColorScheme(
-            primary = palette.dawnAmber,
-            onPrimary = Color(0xFF1A1205),
-            background = palette.surfaceBase,
-            onBackground = palette.textPrimary,
-            surface = palette.surfaceElevated,
-            onSurface = palette.textPrimary,
-            surfaceVariant = palette.surfaceTertiary,
-            onSurfaceVariant = palette.textSecondary,
-            outline = palette.separator
+            primary = dawnAmber,
+            onPrimary = Color(0xFF140D04),
+            background = surfaceBase,
+            onBackground = textPrimary,
+            surface = surfaceElevated,
+            onSurface = textPrimary,
+            surfaceVariant = surfaceTertiary,
+            onSurfaceVariant = textSecondary,
+            outline = separator
         )
     } else {
         lightColorScheme(
-            primary = palette.dawnAmber,
+            primary = dawnAmber,
             onPrimary = Color.White,
-            background = palette.surfaceBase,
-            onBackground = palette.textPrimary,
-            surface = palette.surfaceElevated,
-            onSurface = palette.textPrimary,
-            surfaceVariant = palette.surfaceTertiary,
-            onSurfaceVariant = palette.textSecondary,
-            outline = palette.separator
+            background = surfaceBase,
+            onBackground = textPrimary,
+            surface = surfaceElevated,
+            onSurface = textPrimary,
+            surfaceVariant = surfaceTertiary,
+            onSurfaceVariant = textSecondary,
+            outline = separator
         )
     }
 
-    CompositionLocalProvider(LocalDawnPalette provides palette) {
+    CompositionLocalProvider(LocalDawnPalette provides animatedPalette) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = DawnTypography,
