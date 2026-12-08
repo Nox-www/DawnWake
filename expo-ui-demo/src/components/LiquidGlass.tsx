@@ -3,7 +3,6 @@ import {
   AccessibilityInfo,
   Animated,
   Modal,
-  Platform,
   Pressable,
   StyleProp,
   StyleSheet,
@@ -18,18 +17,23 @@ import * as Haptics from 'expo-haptics';
 import { Colors, Type } from '../theme/tokens';
 
 /**
- * 苹果液态玻璃（Liquid Glass）通用容器 —— 仅用于悬浮功能层（TabBar / 灵动胶囊 / 抽屉 / 提示窗）
+ * 柔光玻璃（Soft Frosted Glass）基础表面
+ *
+ * 特点：半透明柔白填充 + 真实背景高斯模糊 + 1px 细白高光描边 + 大圆角，
+ * 不依赖厚重阴影，透出下方「破晓微醺」4 色弥散渐变的柔和微光。
  */
-export function LiquidGlassSurface({
+export function SoftFrostSurface({
   children,
   style,
-  intensity = 42,
+  intensity = 34,
   radius = 28,
+  variant = 'card',
 }: {
   children: React.ReactNode;
   style?: StyleProp<ViewStyle>;
   intensity?: number;
   radius?: number;
+  variant?: 'card' | 'floating' | 'sheet';
 }) {
   const [reduceTransparency, setReduceTransparency] = useState(false);
 
@@ -39,12 +43,23 @@ export function LiquidGlassSurface({
       .catch(() => {});
   }, []);
 
+  const fillBg =
+    variant === 'sheet'
+      ? Colors.frostFillSheet
+      : variant === 'floating'
+        ? Colors.frostFillStrong
+        : Colors.frostFill;
+
   if (reduceTransparency) {
     return (
       <View
         style={[
-          styles.glassOuter,
-          { borderRadius: radius, backgroundColor: Colors.glassFillOpaque },
+          styles.frostOuter,
+          {
+            borderRadius: radius,
+            backgroundColor: Colors.frostFillOpaque,
+            borderColor: Colors.frostStroke,
+          },
           style,
         ]}
       >
@@ -54,26 +69,40 @@ export function LiquidGlassSurface({
   }
 
   return (
-    <View style={[styles.glassOuter, { borderRadius: radius }, style]}>
+    <View
+      style={[
+        styles.frostOuter,
+        {
+          borderRadius: radius,
+          backgroundColor: fillBg,
+          borderColor: variant === 'card' ? Colors.frostStrokeSubtle : Colors.frostStroke,
+        },
+        style,
+      ]}
+    >
       <BlurView
         intensity={intensity}
         tint="dark"
         experimentalBlurMethod="dimezisBlurView"
         style={StyleSheet.absoluteFill}
       />
-      {/* 顶缘镜面折射高光渐变 */}
+      {/* 极轻的柔光斜向高光雾面（告别“硬塑料感”） */}
       <LinearGradient
-        colors={['rgba(255, 250, 240, 0.14)', 'rgba(255, 250, 240, 0.03)', 'rgba(10, 12, 18, 0.32)']}
-        start={{ x: 0.2, y: 0 }}
-        end={{ x: 0.8, y: 1 }}
+        colors={[
+          'rgba(255, 255, 255, 0.13)',
+          'rgba(255, 255, 255, 0.03)',
+          'rgba(255, 255, 255, 0.01)',
+        ]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 0.9, y: 1 }}
         style={StyleSheet.absoluteFill}
         pointerEvents="none"
       />
-      {/* 1px 顶部高光折射边 */}
+      {/* 顶部细白折射高光线 */}
       <View
         pointerEvents="none"
         style={[
-          styles.specularTop,
+          styles.topSpecular,
           { borderTopLeftRadius: radius, borderTopRightRadius: radius },
         ]}
       />
@@ -82,9 +111,9 @@ export function LiquidGlassSurface({
   );
 }
 
-/**
- * 底部悬浮液态玻璃药丸导航栏（带水滴弹性滑动胶囊）
- */
+// 兼容旧名导出
+export const LiquidGlassSurface = SoftFrostSurface;
+
 export interface GlassTabItem {
   key: string;
   label: string;
@@ -92,6 +121,9 @@ export interface GlassTabItem {
   activeIcon: keyof typeof Ionicons.glyphMap;
 }
 
+/**
+ * 底部悬浮柔光玻璃药丸导航栏（无厚重阴影，靠细白描边与高透柔光与背景自然分离）
+ */
 export function FloatingGlassTabBar({
   tabs,
   activeIndex,
@@ -114,8 +146,8 @@ export function FloatingGlassTabBar({
     Animated.spring(slideX, {
       toValue: activeIndex * tabW,
       useNativeDriver: true,
-      damping: 18,
-      stiffness: 220,
+      damping: 19,
+      stiffness: 230,
       mass: 0.8,
     }).start();
   }, [activeIndex, tabW, slideX]);
@@ -125,11 +157,7 @@ export function FloatingGlassTabBar({
       pointerEvents="box-none"
       style={[styles.tabDock, { paddingBottom: Math.max(bottomInset, 14) }]}
     >
-      <LiquidGlassSurface
-        intensity={54}
-        radius={34}
-        style={styles.tabPillShadow}
-      >
+      <SoftFrostSurface intensity={52} radius={34} variant="floating">
         <View
           style={styles.tabRow}
           onLayout={(e) => setBarWidth(e.nativeEvent.layout.width)}
@@ -146,7 +174,7 @@ export function FloatingGlassTabBar({
               ]}
             >
               <LinearGradient
-                colors={['rgba(245, 166, 66, 0.30)', 'rgba(245, 166, 66, 0.12)']}
+                colors={['rgba(245, 176, 86, 0.28)', 'rgba(245, 176, 86, 0.10)']}
                 style={StyleSheet.absoluteFill}
               />
             </Animated.View>
@@ -178,7 +206,6 @@ export function FloatingGlassTabBar({
                     {
                       color: active ? Colors.dawnAmber : Colors.textSecondary,
                       marginTop: 3,
-                      fontWeight: active ? '600' : '500',
                     },
                   ]}
                 >
@@ -188,13 +215,13 @@ export function FloatingGlassTabBar({
             );
           })}
         </View>
-      </LiquidGlassSurface>
+      </SoftFrostSurface>
     </View>
   );
 }
 
 /**
- * 按钮旁边的精致「?」图标 + 点击弹出液态玻璃小说明浮窗（彻底解决长文案在按钮里截断的问题）
+ * 按钮旁边的精致「?」图标 + 柔光玻璃小说明浮窗
  */
 export function HelpTipButton({
   title,
@@ -216,7 +243,7 @@ export function HelpTipButton({
         }}
         style={({ pressed }) => [
           styles.helpIconBtn,
-          pressed && { transform: [{ scale: 0.92 }], opacity: 0.85 },
+          pressed && { transform: [{ scale: 0.92 }], opacity: 0.82 },
         ]}
       >
         <Ionicons name="help" size={16} color={Colors.textSecondary} />
@@ -230,7 +257,7 @@ export function HelpTipButton({
       >
         <Pressable style={styles.tipBackdrop} onPress={() => setOpen(false)}>
           <Pressable onPress={(e) => e.stopPropagation()} style={styles.tipCardWrap}>
-            <LiquidGlassSurface intensity={65} radius={24} style={styles.tipCard}>
+            <SoftFrostSurface intensity={64} radius={26} variant="sheet" style={styles.tipCard}>
               <View style={styles.tipHeader}>
                 <View style={styles.tipTitleRow}>
                   <Ionicons name="sparkles-outline" size={16} color={Colors.dawnAmber} />
@@ -249,7 +276,7 @@ export function HelpTipButton({
               <Text style={[Type.hint, { color: Colors.textSecondary, fontSize: 13, lineHeight: 20 }]}>
                 {body}
               </Text>
-            </LiquidGlassSurface>
+            </SoftFrostSurface>
           </Pressable>
         </Pressable>
       </Modal>
@@ -258,38 +285,23 @@ export function HelpTipButton({
 }
 
 const styles = StyleSheet.create({
-  glassOuter: {
+  frostOuter: {
     overflow: 'hidden',
-    backgroundColor: Colors.glassFill,
     borderWidth: 1,
-    borderColor: Colors.glassBorder,
   },
-  specularTop: {
+  topSpecular: {
     position: 'absolute',
     top: 0,
-    left: 14,
-    right: 14,
+    left: 18,
+    right: 18,
     height: 1,
-    backgroundColor: Colors.glassHighlightTop,
+    backgroundColor: Colors.frostHighlightTop,
   },
   tabDock: {
     position: 'absolute',
     left: 20,
     right: 20,
     bottom: 0,
-  },
-  tabPillShadow: {
-    ...Platform.select({
-      ios: {
-        shadowColor: '#000',
-        shadowOpacity: 0.45,
-        shadowRadius: 20,
-        shadowOffset: { width: 0, height: 10 },
-      },
-      android: {
-        elevation: 14,
-      },
-    }),
   },
   tabRow: {
     flexDirection: 'row',
@@ -317,15 +329,15 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: Colors.bgCardSubtle,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
     borderWidth: 1,
-    borderColor: Colors.hairline,
+    borderColor: Colors.frostStroke,
     alignItems: 'center',
     justifyContent: 'center',
   },
   tipBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(5, 6, 10, 0.56)',
+    backgroundColor: 'rgba(6, 8, 16, 0.56)',
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 28,
@@ -351,7 +363,7 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 16,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: 'rgba(255,255,255,0.10)',
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -19,7 +19,7 @@ import {
 } from '../data/sounds';
 import { DawnCurveSvg } from '../components/DawnCurveSvg';
 import { GlassTimePickerSheet } from '../components/GlassTimePickerSheet';
-import { HelpTipButton, LiquidGlassSurface } from '../components/LiquidGlass';
+import { HelpTipButton, SoftFrostSurface } from '../components/LiquidGlass';
 import { Colors, Type } from '../theme/tokens';
 
 export interface WakeConfigState {
@@ -53,19 +53,19 @@ const DAY_LABELS = [
 export function WakeScreen({
   config,
   playingSoundId,
-  demoProgress,
   onUpdate,
   onPreviewSound,
   onPickMp3,
+  onStartScreenSunriseDemo,
   onGoToLab,
   onGoToGuard,
 }: {
   config: WakeConfigState;
   playingSoundId: string | null;
-  demoProgress: number | null;
   onUpdate: (patch: Partial<WakeConfigState>) => void;
   onPreviewSound: (soundId: string, customUri?: string | null) => void;
   onPickMp3: () => void;
+  onStartScreenSunriseDemo: () => void;
   onGoToLab: () => void;
   onGoToGuard: () => void;
 }) {
@@ -87,26 +87,28 @@ export function WakeScreen({
   const isCurrentSoundPlaying = playingSoundId === config.soundId;
 
   return (
-    <ScrollView
-      showsVerticalScrollIndicator={false}
-      contentContainerStyle={styles.scrollContent}
-    >
-      {/* 顶部标题 */}
+    <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
+      {/* 顶部简洁品牌头 */}
       <View style={styles.topHeader}>
         <View>
-          <Text style={[Type.pageTitle, { color: Colors.textPrimary }]}>晨曦光唤醒</Text>
+          <View style={styles.brandRow}>
+            <Text style={[Type.pageTitle, { color: Colors.textPrimary }]}>微光</Text>
+            <Text style={[Type.hint, { color: Colors.dawnAmber, marginLeft: 8, marginTop: 6 }]}>
+              Glimmer
+            </Text>
+          </View>
           <Text style={[Type.hint, { color: Colors.textHint, marginTop: 2 }]}>
-            OPPO 4 档手电筒生物钟调光 · 闹钟仅耳机输出
+            屏幕无级日出光 · 1600K→5600K · 宿舍床帘零打扰
           </Text>
         </View>
         <Pressable onPress={onGoToGuard} style={styles.guardPill}>
           <Ionicons name="shield-checkmark" size={14} color={Colors.safeSage} />
-          <Text style={[Type.microTag, { color: Colors.safeSage, marginLeft: 5 }]}>守护就绪</Text>
+          <Text style={[Type.microTag, { color: Colors.safeSage, marginLeft: 5 }]}>守护</Text>
         </Pressable>
       </View>
 
-      {/* 核心主卡：巨型时间 + 开关 + 晨曦光弧 */}
-      <View style={styles.card}>
+      {/* 核心柔光玻璃主卡：大号 Plus Jakarta Sans 300 时钟 + 日出色温曲线 */}
+      <SoftFrostSurface intensity={36} radius={30} style={styles.card}>
         <View style={styles.timeRow}>
           <Pressable
             onPress={() => {
@@ -128,11 +130,11 @@ export function WakeScreen({
                 name="chevron-down"
                 size={18}
                 color={Colors.dawnAmber}
-                style={{ marginLeft: 8, marginTop: 10 }}
+                style={{ marginLeft: 8, marginTop: 12 }}
               />
             </View>
             <Text style={[Type.hint, { color: Colors.textHint, marginTop: 2 }]}>
-              {lightStartStr} 自动 1 档启光 · 点按时间打开滚轮调节
+              {lightStartStr} 起亮（1600K 深红）· 点击时间滚轮调节
             </Text>
           </Pressable>
 
@@ -142,7 +144,7 @@ export function WakeScreen({
               Haptics.selectionAsync().catch(() => {});
               onUpdate({ enabled: v });
             }}
-            trackColor={{ false: '#2A2E3D', true: Colors.dawnAmber }}
+            trackColor={{ false: 'rgba(255,255,255,0.14)', true: Colors.dawnAmber }}
             thumbColor="#FFFFFF"
           />
         </View>
@@ -153,13 +155,28 @@ export function WakeScreen({
             durationMinutes={config.lightDurationMinutes}
             lightStartLabel={lightStartStr}
             alarmTimeLabel={timeStr}
-            activeProgress={demoProgress}
+            activeProgress={null}
           />
         </View>
 
-        <Text style={[Type.hint, { color: Colors.textHint, marginTop: 12 }]}>
-          睡前将手机屏幕朝下平放，背面手电筒朝天花板漫反射最柔和护眼。
-        </Text>
+        <View style={styles.actionWithHelp}>
+          <Pressable
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              onStartScreenSunriseDemo();
+            }}
+            style={({ pressed }) => [styles.dawnPreviewBtn, pressed && { opacity: 0.86 }]}
+          >
+            <Ionicons name="sunny-outline" size={16} color="#1A1104" />
+            <Text style={[Type.buttonLabel, { color: '#1A1104', marginLeft: 8 }]}>
+              全屏实测 15 秒屏幕日出
+            </Text>
+          </Pressable>
+          <HelpTipButton
+            title="宿舍床帘摆放建议"
+            body="将手机正面朝你放在枕边或床头小支架上（距脸 30~50cm）。屏幕会从 2% 亮度 1600K 深红微光无级渐亮至 100% 5600K 晨白，光线柔和锁在床帘内，绝不漏光打扰室友。"
+          />
+        </View>
 
         <View style={styles.divider} />
 
@@ -182,7 +199,7 @@ export function WakeScreen({
                 <Text
                   style={[
                     Type.microTag,
-                    { color: active ? '#1A1104' : Colors.textSecondary, fontWeight: active ? '700' : '500' },
+                    { color: active ? '#1A1104' : Colors.textSecondary },
                   ]}
                 >
                   {d.label}
@@ -191,15 +208,15 @@ export function WakeScreen({
             );
           })}
         </View>
-      </View>
+      </SoftFrostSurface>
 
-      {/* 光唤醒曲线卡片 */}
-      <View style={styles.card}>
+      {/* 光唤醒节律柔光卡 */}
+      <SoftFrostSurface intensity={32} radius={28} style={styles.card}>
         <View style={styles.cardHeader}>
           <View style={styles.cardTitleRow}>
             <Ionicons name="sunny" size={18} color={Colors.dawnAmber} />
             <Text style={[Type.sectionTitle, { color: Colors.textPrimary, marginLeft: 8 }]}>
-              光唤醒节律
+              屏幕日出节律
             </Text>
           </View>
           <Text style={[Type.hint, { color: Colors.dawnAmber }]}>
@@ -241,16 +258,16 @@ export function WakeScreen({
               >
                 <Text style={[Type.optionLabel, { color: Colors.textPrimary }]}>{c.title}</Text>
                 <Text style={[Type.hint, { color: active ? Colors.dawnAmber : Colors.textHint, marginTop: 3 }]}>
-                  {c.hint}
+                  {c.hint.replace('1 档微光持续最长（43%）', '前段深红微光持续更久').replace('4 个硬件档位按时间均分，每档各占 25% 窗口时长', '屏幕亮度与色温按时间匀速线性递增')}
                 </Text>
               </Pressable>
             );
           })}
         </View>
-      </View>
+      </SoftFrostSurface>
 
-      {/* 闹钟铃声卡片（10 首内置高质量 + MP3 导入 + 无需耳机直接试听） */}
-      <View style={styles.card}>
+      {/* 闹钟铃声柔光卡（10 首内置 + MP3 + 无需耳机直接试听） */}
+      <SoftFrostSurface intensity={32} radius={28} style={styles.card}>
         <View style={styles.cardHeader}>
           <View style={styles.cardTitleRow}>
             <Ionicons name="musical-notes" size={18} color={Colors.dawnAmber} />
@@ -260,28 +277,23 @@ export function WakeScreen({
           </View>
         </View>
 
-        {/* 当前已选铃声行 */}
-        <Pressable
-          onPress={() => setSoundSheetOpen(true)}
-          style={styles.soundSelectorRow}
-        >
+        <Pressable onPress={() => setSoundSheetOpen(true)} style={styles.soundSelectorRow}>
           <View style={{ flex: 1 }}>
             <Text style={[Type.optionLabel, { color: Colors.textPrimary }]}>{activeSoundTitle}</Text>
             <Text style={[Type.hint, { color: Colors.textHint, marginTop: 2 }]}>
-              点此展开 10 首高品质内置音色或导入本地 MP3
+              点击切换 10 首柔和音色或导入本地 MP3
             </Text>
           </View>
           <Ionicons name="chevron-forward" size={18} color={Colors.textSecondary} />
         </Pressable>
 
-        {/* 精简试听按钮 + 旁边 ? 提示 */}
         <View style={styles.actionWithHelp}>
           <Pressable
             onPress={() => onPreviewSound(config.soundId, config.customMp3Uri)}
             style={({ pressed }) => [
               styles.secondaryBtn,
               isCurrentSoundPlaying && styles.secondaryBtnActive,
-              pressed && { opacity: 0.85 },
+              pressed && { opacity: 0.84 },
             ]}
           >
             <Ionicons
@@ -303,31 +315,30 @@ export function WakeScreen({
           </Pressable>
           <HelpTipButton
             title="试听与防外放规则"
-            body="试听铃声不需要连接耳机，直接通过当前扬声器或耳机播放方便你挑歌。真正到点响闹钟时，仍会严格校验蓝牙/有线耳机——未戴耳机时自动静音，绝不外放。"
+            body="试听铃声无需连接耳机，方便直接选曲。真正早晨到达闹钟时刻，仍会严格校验蓝牙/有线耳机——未戴耳机时自动静音，绝不外放打扰室友。"
           />
         </View>
 
         <View style={styles.divider} />
 
-        {/* 仅耳机响铃开关 */}
         <View style={styles.toggleRow}>
           <View style={{ flex: 1, paddingRight: 12 }}>
             <Text style={[Type.optionLabel, { color: Colors.textPrimary }]}>闹钟仅耳机媒体通道播放</Text>
             <Text style={[Type.hint, { color: Colors.textHint, marginTop: 2 }]}>
-              只走媒体通道，耳机断开毫秒级静音
+              只走媒体通道，耳机脱落毫秒级静音
             </Text>
           </View>
           <Switch
             value={config.headphoneOnlyAlarm}
             onValueChange={(v) => onUpdate({ headphoneOnlyAlarm: v })}
-            trackColor={{ false: '#2A2E3D', true: Colors.dawnAmber }}
+            trackColor={{ false: 'rgba(255,255,255,0.14)', true: Colors.dawnAmber }}
             thumbColor="#FFFFFF"
           />
         </View>
-      </View>
+      </SoftFrostSurface>
 
-      {/* 震动频率卡片 */}
-      <View style={styles.card}>
+      {/* 震动频率柔光卡 */}
+      <SoftFrostSurface intensity={32} radius={28} style={styles.card}>
         <View style={styles.cardHeader}>
           <View style={styles.cardTitleRow}>
             <Ionicons name="pulse" size={18} color={Colors.dawnAmber} />
@@ -336,7 +347,7 @@ export function WakeScreen({
             </Text>
           </View>
           <Text style={[Type.hint, { color: config.vibrationChildLock ? Colors.safeSage : Colors.textHint }]}>
-            {config.vibrationChildLock ? '已锁定 · ' : ''}振幅 {config.vibrationAmplitude}/255
+            {config.vibrationChildLock ? '已锁 · ' : ''}振幅 {config.vibrationAmplitude}/255
           </Text>
         </View>
 
@@ -366,9 +377,9 @@ export function WakeScreen({
             去「设备自测」调节振幅（10~255）与儿童锁 →
           </Text>
         </Pressable>
-      </View>
+      </SoftFrostSurface>
 
-      {/* 自定义液态玻璃时间滚轮抽屉 */}
+      {/* 自定义滚轮时间选择器 */}
       <GlassTimePickerSheet
         visible={timeSheetOpen}
         hour={config.hour}
@@ -381,7 +392,7 @@ export function WakeScreen({
         }}
       />
 
-      {/* 10 首高质量铃声 + MP3 导入液态玻璃抽屉 */}
+      {/* 10 首高品质铃声 + MP3 柔光玻璃抽屉 */}
       <Modal
         visible={soundSheetOpen}
         transparent
@@ -390,7 +401,7 @@ export function WakeScreen({
       >
         <Pressable style={styles.sheetBackdrop} onPress={() => setSoundSheetOpen(false)}>
           <Pressable onPress={(e) => e.stopPropagation()} style={styles.soundSheetWrap}>
-            <LiquidGlassSurface intensity={74} radius={30} style={styles.soundSheet}>
+            <SoftFrostSurface intensity={72} radius={30} variant="sheet" style={styles.soundSheet}>
               <View style={styles.grabber} />
               <View style={styles.soundSheetHeader}>
                 <View>
@@ -400,7 +411,7 @@ export function WakeScreen({
                   </Text>
                 </View>
                 <Pressable onPress={() => setSoundSheetOpen(false)} style={styles.doneChip}>
-                  <Text style={[Type.hint, { color: Colors.dawnAmber, fontWeight: '600' }]}>完成</Text>
+                  <Text style={[Type.hint, { color: Colors.dawnAmber }]}>完成</Text>
                 </Pressable>
               </View>
 
@@ -445,11 +456,8 @@ export function WakeScreen({
                     );
                   })}
 
-                  {/* 导入自定义 MP3 */}
                   <Pressable
-                    onPress={() => {
-                      onPickMp3();
-                    }}
+                    onPress={onPickMp3}
                     style={[
                       styles.soundRow,
                       config.soundId === 'custom_mp3' && styles.optionBoxActive,
@@ -469,7 +477,7 @@ export function WakeScreen({
                   </Pressable>
                 </View>
               </ScrollView>
-            </LiquidGlassSurface>
+            </SoftFrostSurface>
           </Pressable>
         </Pressable>
       </Modal>
@@ -490,21 +498,21 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     marginBottom: 2,
   },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
   guardPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 18,
     backgroundColor: Colors.safeSageSoft,
     borderWidth: 1,
-    borderColor: 'rgba(91, 196, 137, 0.28)',
+    borderColor: 'rgba(106, 212, 155, 0.34)',
   },
   card: {
-    backgroundColor: Colors.bgCard,
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: Colors.hairline,
     padding: 18,
   },
   cardHeader: {
@@ -526,9 +534,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
+  dawnPreviewBtn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 15,
+    backgroundColor: Colors.dawnAmber,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   divider: {
     height: 1,
-    backgroundColor: Colors.hairline,
+    backgroundColor: 'rgba(255,255,255,0.10)',
     marginVertical: 14,
   },
   daysRow: {
@@ -539,12 +556,15 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 19,
-    backgroundColor: Colors.bgCardSubtle,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.10)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   dayCircleActive: {
     backgroundColor: Colors.dawnAmber,
+    borderColor: Colors.dawnAmber,
   },
   chipRow: {
     flexDirection: 'row',
@@ -553,10 +573,10 @@ const styles = StyleSheet.create({
   choiceChip: {
     flex: 1,
     height: 40,
-    borderRadius: 12,
-    backgroundColor: Colors.bgCardSubtle,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.07)',
     borderWidth: 1,
-    borderColor: 'transparent',
+    borderColor: 'rgba(255,255,255,0.10)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -565,10 +585,10 @@ const styles = StyleSheet.create({
     borderColor: Colors.dawnAmberBorder,
   },
   optionBox: {
-    backgroundColor: Colors.bgCardSubtle,
-    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: 'transparent',
+    borderColor: 'rgba(255,255,255,0.08)',
     paddingHorizontal: 14,
     paddingVertical: 12,
   },
@@ -579,8 +599,10 @@ const styles = StyleSheet.create({
   soundSelectorRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: Colors.bgCardSubtle,
-    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.10)',
     paddingHorizontal: 14,
     paddingVertical: 13,
     marginBottom: 10,
@@ -589,20 +611,21 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    marginTop: 12,
   },
   secondaryBtn: {
     flex: 1,
     height: 44,
-    borderRadius: 14,
-    backgroundColor: Colors.bgCardSubtle,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.08)',
     borderWidth: 1,
-    borderColor: Colors.hairline,
+    borderColor: Colors.frostStroke,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
   },
   secondaryBtnActive: {
-    borderColor: 'rgba(240, 123, 103, 0.45)',
+    borderColor: 'rgba(242, 132, 114, 0.5)',
     backgroundColor: Colors.cautionCoralSoft,
   },
   toggleRow: {
@@ -613,14 +636,16 @@ const styles = StyleSheet.create({
   linkBtn: {
     marginTop: 12,
     height: 42,
-    borderRadius: 12,
+    borderRadius: 14,
     backgroundColor: Colors.dawnAmberSoft,
+    borderWidth: 1,
+    borderColor: Colors.dawnAmberBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
   sheetBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(4, 5, 9, 0.62)',
+    backgroundColor: 'rgba(5, 7, 14, 0.62)',
     justifyContent: 'flex-end',
   },
   soundSheetWrap: {
@@ -636,7 +661,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 4,
     borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.24)',
+    backgroundColor: 'rgba(255,255,255,0.28)',
     alignSelf: 'center',
     marginBottom: 12,
   },
@@ -655,10 +680,10 @@ const styles = StyleSheet.create({
   soundRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: 'rgba(255,255,255,0.08)',
     paddingHorizontal: 14,
     paddingVertical: 11,
   },
@@ -671,7 +696,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 6,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    backgroundColor: 'rgba(255,255,255,0.10)',
   },
   playMiniBtn: {
     width: 34,

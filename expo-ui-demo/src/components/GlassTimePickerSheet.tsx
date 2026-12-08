@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { LiquidGlassSurface } from './LiquidGlass';
-import { Colors, Type } from '../theme/tokens';
+import { Colors, FontFamily, Type } from '../theme/tokens';
 
 const ITEM_HEIGHT = 48;
 const VISIBLE_ITEMS = 5;
@@ -157,8 +157,8 @@ export function GlassTimePickerSheet({
               <View>
                 <Text style={[Type.sectionTitle, { color: Colors.textPrimary }]}>设定唤醒时间</Text>
                 <Text style={[Type.hint, { color: Colors.dawnAmber, marginTop: 2 }]}>
-                  {computeLightStart()} 启光（1档） → {String(draftH).padStart(2, '0')}:
-                  {String(draftM).padStart(2, '0')} 达峰
+                  {computeLightStart()} 屏幕起亮（1600K）→ {String(draftH).padStart(2, '0')}:
+                  {String(draftM).padStart(2, '0')} 达峰（5600K）
                 </Text>
               </View>
               <Pressable onPress={onClose} style={styles.cancelChip}>
@@ -288,14 +288,14 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   wheelTextActive: {
-    fontSize: 28,
-    fontWeight: '600',
+    fontFamily: FontFamily.semiBold,
+    fontSize: 30,
     color: Colors.textPrimary,
   },
   wheelTextDim: {
-    fontSize: 20,
-    fontWeight: '400',
-    color: 'rgba(168, 163, 155, 0.45)',
+    fontFamily: FontFamily.light,
+    fontSize: 21,
+    color: 'rgba(247, 244, 238, 0.36)',
   },
   wheelSuffix: {
     fontSize: 13,

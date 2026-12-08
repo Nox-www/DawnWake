@@ -12,26 +12,20 @@ import Slider from '@react-native-community/slider';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { BUILTIN_SOUNDS, VIBRATION_MODES } from '../data/sounds';
-import { HelpTipButton, LiquidGlassSurface } from '../components/LiquidGlass';
+import { HelpTipButton, SoftFrostSurface } from '../components/LiquidGlass';
 import { Colors, Type } from '../theme/tokens';
 import { WakeConfigState } from './WakeScreen';
 
 export function DeviceTestScreen({
   config,
-  manualTorchLevel,
-  demoRunning,
   playingSoundId,
-  onSetManualTorch,
-  onToggleDemo,
+  onStartScreenSunriseDemo,
   onUpdate,
   onTogglePreviewSound,
 }: {
   config: WakeConfigState;
-  manualTorchLevel: number;
-  demoRunning: boolean;
   playingSoundId: string | null;
-  onSetManualTorch: (level: number) => void;
-  onToggleDemo: () => void;
+  onStartScreenSunriseDemo: (durationSec: number) => void;
   onUpdate: (patch: Partial<WakeConfigState>) => void;
   onTogglePreviewSound: () => void;
 }) {
@@ -46,10 +40,10 @@ export function DeviceTestScreen({
 
   const zoneTip =
     config.vibrationAmplitude <= 45
-      ? '3 米静音参考区（极轻触感，几乎无桌面共振）'
+      ? '3 米静音参考区（极轻触感，几乎无床板共振）'
       : config.vibrationAmplitude <= 120
-        ? '轻中度提醒区（建议放床头走开 3 米实测）'
-        : '强震区（硬木桌面可能产生明显共振声）';
+        ? '轻中度提醒区（建议放床头实地听测）'
+        : '强震区（硬木板或金属床架可能产生明显共振声）';
 
   const triggerTestVibration = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -67,74 +61,60 @@ export function DeviceTestScreen({
       <View>
         <Text style={[Type.pageTitle, { color: Colors.textPrimary }]}>设备自测</Text>
         <Text style={[Type.hint, { color: Colors.textHint, marginTop: 2 }]}>
-          手电筒档位、震动儿童锁与 10 首铃声一站式联测 · 点击旁侧「?」查看细节
+          屏幕日出实测、全区间震动儿童锁与 10 首铃声直听 · 点「?」看说明
         </Text>
       </View>
 
-      {/* 卡片 1：手电筒档位 & 15 秒日出演示 */}
-      <View style={styles.card}>
+      {/* 卡片 1：全屏屏幕日出光（替代手电筒） */}
+      <SoftFrostSurface intensity={34} radius={28} style={styles.card}>
         <View style={styles.cardTitleRow}>
-          <Ionicons name="flashlight" size={18} color={Colors.dawnAmber} />
+          <Ionicons name="sunny" size={18} color={Colors.dawnAmber} />
           <Text style={[Type.sectionTitle, { color: Colors.textPrimary, marginLeft: 8 }]}>
-            手电筒多档试灯（4 档）
+            屏幕日出光实测（1600K → 5600K）
           </Text>
         </View>
-        <Text style={[Type.hint, { color: Colors.textHint, marginTop: 4, marginBottom: 12 }]}>
-          Expo Go 演示模式模拟 4 档光晕反馈；原生 APK 将直接驱动 OPPO 硬件 1~4 档闪光灯
+        <Text style={[Type.hint, { color: Colors.textHint, marginTop: 4, marginBottom: 14 }]}>
+          调用屏幕真实亮度从 2% 无级拉升至 100%（800 nit），退出自动恢复原亮度
         </Text>
 
-        <View style={styles.torchRow}>
-          {[0, 1, 2, 3, 4].map((lvl) => {
-            const active = manualTorchLevel === lvl;
-            return (
-              <Pressable
-                key={lvl}
-                onPress={() => {
-                  Haptics.selectionAsync().catch(() => {});
-                  onSetManualTorch(lvl);
-                }}
-                style={[styles.torchBtn, active && styles.torchBtnActive]}
-              >
-                <Text
-                  style={[
-                    Type.optionLabel,
-                    { color: active ? '#1A1104' : Colors.textPrimary, fontWeight: active ? '700' : '500' },
-                  ]}
-                >
-                  {lvl === 0 ? '关' : `${lvl}档`}
-                </Text>
-              </Pressable>
-            );
-          })}
+        {/* 色温阶段一览 */}
+        <View style={styles.kelvinRow}>
+          {[
+            { k: '1600K', label: '深红启光', color: '#8E250E' },
+            { k: '2600K', label: '暖橙过渡', color: '#D96B27' },
+            { k: '4200K', label: '琥珀晨金', color: '#F3B45A' },
+            { k: '5600K', label: '日光暖白', color: '#FFF3DF' },
+          ].map((item) => (
+            <View key={item.k} style={styles.kelvinChip}>
+              <View style={[styles.kelvinDot, { backgroundColor: item.color }]} />
+              <Text style={[Type.microTag, { color: Colors.textPrimary, marginTop: 4 }]}>{item.k}</Text>
+              <Text style={[Type.microTag, { color: Colors.textHint, fontSize: 10 }]}>{item.label}</Text>
+            </View>
+          ))}
         </View>
 
-        {/* 短按钮 + 旁边 ? 图标（绝不截断文字） */}
         <View style={styles.actionRow}>
           <Pressable
             onPress={() => {
               Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-              onToggleDemo();
+              onStartScreenSunriseDemo(15);
             }}
-            style={({ pressed }) => [
-              styles.primaryBtn,
-              demoRunning && { backgroundColor: Colors.cautionCoral },
-              pressed && { opacity: 0.88 },
-            ]}
+            style={({ pressed }) => [styles.primaryBtn, pressed && { opacity: 0.88 }]}
           >
-            <Ionicons name={demoRunning ? 'stop' : 'play'} size={17} color="#1A1104" />
+            <Ionicons name="play" size={17} color="#1A1104" />
             <Text style={[Type.buttonLabel, { color: '#1A1104', marginLeft: 8 }]}>
-              {demoRunning ? '停止 15 秒演示' : '开始 15 秒日出演示'}
+              开始 15 秒全屏日出
             </Text>
           </Pressable>
           <HelpTipButton
-            title="15 秒日出全流程演示"
-            body="将原本 30 分钟的生物钟调光曲线浓缩为 15 秒：依次经历 1 档微光 → 2 档 → 3 档 → 4 档峰值，到达终点后自动触发你选中的铃声与旋律震动，方便睡前快速验收效果。"
+            title="屏幕日出全屏实测"
+            body="今晚拉上床帘关灯后，把手机正面朝你放 30~50cm 处，点此按钮闭眼体验 15 秒：屏幕会从 2% 深红微光丝滑渐变到 100% 晨白，达峰时自动播放你选好的铃声。退出后屏幕亮度会自动恢复。"
           />
         </View>
-      </View>
+      </SoftFrostSurface>
 
-      {/* 卡片 2：振幅全区间（10~255）+ 儿童锁 + 短按钮/? */}
-      <View style={styles.card}>
+      {/* 卡片 2：振幅全区间（10~255）+ 儿童锁 */}
+      <SoftFrostSurface intensity={34} radius={28} style={styles.card}>
         <View style={styles.cardHeader}>
           <View style={styles.cardTitleRow}>
             <Ionicons name="pulse" size={18} color={Colors.dawnAmber} />
@@ -152,10 +132,7 @@ export function DeviceTestScreen({
                 onUpdate({ vibrationChildLock: true });
               }
             }}
-            style={[
-              styles.lockChip,
-              config.vibrationChildLock && styles.lockChipLocked,
-            ]}
+            style={[styles.lockChip, config.vibrationChildLock && styles.lockChipLocked]}
           >
             <Ionicons
               name={config.vibrationChildLock ? 'lock-closed' : 'lock-open-outline'}
@@ -179,9 +156,7 @@ export function DeviceTestScreen({
         <Text style={[Type.optionLabel, { color: Colors.textPrimary }]}>
           当前 {config.vibrationAmplitude} / 255（{Math.round((config.vibrationAmplitude / 255) * 100)}%）
         </Text>
-        <Text style={[Type.hint, { color: Colors.textHint, marginTop: 3 }]}>
-          {zoneTip}
-        </Text>
+        <Text style={[Type.hint, { color: Colors.textHint, marginTop: 3 }]}>{zoneTip}</Text>
 
         <View style={{ marginVertical: 10 }}>
           <Slider
@@ -196,7 +171,7 @@ export function DeviceTestScreen({
               }
             }}
             minimumTrackTintColor={config.vibrationChildLock ? Colors.textHint : Colors.dawnAmber}
-            maximumTrackTintColor="#2A2E3D"
+            maximumTrackTintColor="rgba(255,255,255,0.16)"
             thumbTintColor={config.vibrationChildLock ? Colors.textSecondary : Colors.dawnAmber}
           />
         </View>
@@ -212,25 +187,25 @@ export function DeviceTestScreen({
             </Text>
           </Pressable>
           <HelpTipButton
-            title="3 米静音校准与儿童锁"
-            body={`当前模式：${modeTitle}。\n\n把手机平放在床头柜后点「床头试震」，走开 3 米听一听是否完全无共振声。调到满意数值后点击右上角「儿童锁」，滑块将被锁死，防止夜间误触调成强震。`}
+            title="宿舍 3 米静音校准与儿童锁"
+            body={`当前模式：${modeTitle}。\n\n把手机平放在床铺枕边后点「床头试震」，确认不会引起床架共振吵到上下铺室友。调好后点右上角「儿童锁」锁死滑块，防误触。`}
           />
         </View>
-      </View>
+      </SoftFrostSurface>
 
-      {/* 卡片 3：铃声免耳机直听测试 */}
-      <View style={styles.card}>
+      {/* 卡片 3：铃声免耳机直听 */}
+      <SoftFrostSurface intensity={34} radius={28} style={styles.card}>
         <View style={styles.cardTitleRow}>
           <Ionicons name="headset" size={18} color={Colors.safeSage} />
           <Text style={[Type.sectionTitle, { color: Colors.textPrimary, marginLeft: 8 }]}>
-            铃声与旋律测试
+            铃声直听测试
           </Text>
         </View>
         <Text style={[Type.optionLabel, { color: Colors.textPrimary, marginTop: 10 }]}>
           当前铃声：{activeSoundName}
         </Text>
         <Text style={[Type.hint, { color: Colors.textHint, marginTop: 3, marginBottom: 12 }]}>
-          试听不限耳机；正式闹钟到点时仍严格仅耳机媒体通道输出
+          试听不限耳机；正式闹钟到点仍仅走耳机媒体通道
         </Text>
 
         <View style={styles.actionRow}>
@@ -257,13 +232,13 @@ export function DeviceTestScreen({
             </Text>
           </Pressable>
           <HelpTipButton
-            title="铃声试听说明"
-            body="支持直接试听全部 10 首内置高品质柔和音色，以及你导入的本地 MP3。你可以随时不戴耳机试听挑选，而在真正早晨触发闹钟时，App 会检测蓝牙/有线耳机路由，未接耳机则保持 100% 静音。"
+            title="免耳机试听与防外放"
+            body="支持不戴耳机直接试听 10 首内置柔和音色与本地 MP3。正式闹钟触发时则会自动检测蓝牙/有线耳机，未连耳机时保持 100% 静音。"
           />
         </View>
-      </View>
+      </SoftFrostSurface>
 
-      {/* 儿童锁二次确认液态玻璃弹窗 */}
+      {/* 儿童锁二次确认柔光玻璃弹窗 */}
       <Modal
         visible={unlockConfirmOpen}
         transparent
@@ -272,10 +247,10 @@ export function DeviceTestScreen({
       >
         <Pressable style={styles.modalBackdrop} onPress={() => setUnlockConfirmOpen(false)}>
           <Pressable onPress={(e) => e.stopPropagation()} style={styles.modalWrap}>
-            <LiquidGlassSurface intensity={68} radius={26} style={styles.modalCard}>
+            <SoftFrostSurface intensity={66} radius={28} variant="sheet" style={styles.modalCard}>
               <Text style={[Type.sectionTitle, { color: Colors.textPrimary }]}>解除振幅儿童锁？</Text>
               <Text style={[Type.hint, { color: Colors.textSecondary, fontSize: 13, lineHeight: 20, marginTop: 8 }]}>
-                解锁后可自由拖动 10~255 全区间振幅滑块。调好后建议重新点击锁定，防止误触调成强震。
+                解锁后可自由拖动 10~255 全区间振幅滑块。调好后建议重新锁定，防止夜间误触调成强震。
               </Text>
               <View style={styles.modalBtns}>
                 <Pressable onPress={() => setUnlockConfirmOpen(false)} style={styles.modalCancel}>
@@ -291,7 +266,7 @@ export function DeviceTestScreen({
                   <Text style={[Type.buttonLabel, { fontSize: 14, color: '#1A1104' }]}>确认解锁</Text>
                 </Pressable>
               </View>
-            </LiquidGlassSurface>
+            </SoftFrostSurface>
           </Pressable>
         </Pressable>
       </Modal>
@@ -307,10 +282,6 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   card: {
-    backgroundColor: Colors.bgCard,
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: Colors.hairline,
     padding: 18,
   },
   cardHeader: {
@@ -323,21 +294,24 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
-  torchRow: {
+  kelvinRow: {
     flexDirection: 'row',
     gap: 8,
-    marginBottom: 12,
+    marginBottom: 14,
   },
-  torchBtn: {
+  kelvinChip: {
     flex: 1,
-    height: 46,
-    borderRadius: 13,
-    backgroundColor: Colors.bgCardSubtle,
+    paddingVertical: 10,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
     alignItems: 'center',
-    justifyContent: 'center',
   },
-  torchBtnActive: {
-    backgroundColor: Colors.dawnAmber,
+  kelvinDot: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
   },
   actionRow: {
     flexDirection: 'row',
@@ -347,7 +321,7 @@ const styles = StyleSheet.create({
   primaryBtn: {
     flex: 1,
     height: 46,
-    borderRadius: 14,
+    borderRadius: 15,
     backgroundColor: Colors.dawnAmber,
     flexDirection: 'row',
     alignItems: 'center',
@@ -356,16 +330,16 @@ const styles = StyleSheet.create({
   secondaryBtn: {
     flex: 1,
     height: 44,
-    borderRadius: 14,
-    backgroundColor: Colors.bgCardSubtle,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255,255,255,0.08)',
     borderWidth: 1,
-    borderColor: Colors.hairline,
+    borderColor: Colors.frostStroke,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
   },
   secondaryBtnStop: {
-    borderColor: 'rgba(240, 123, 103, 0.45)',
+    borderColor: 'rgba(242, 132, 114, 0.5)',
     backgroundColor: Colors.cautionCoralSoft,
   },
   lockChip: {
@@ -373,18 +347,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 10,
-    backgroundColor: Colors.bgCardSubtle,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255,255,255,0.08)',
     borderWidth: 1,
-    borderColor: Colors.hairline,
+    borderColor: Colors.frostStroke,
   },
   lockChipLocked: {
     backgroundColor: Colors.safeSageSoft,
-    borderColor: 'rgba(91, 196, 137, 0.42)',
+    borderColor: 'rgba(106, 212, 155, 0.44)',
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(5, 6, 10, 0.58)',
+    backgroundColor: 'rgba(5, 7, 14, 0.60)',
     justifyContent: 'center',
     alignItems: 'center',
     paddingHorizontal: 28,
@@ -404,15 +378,15 @@ const styles = StyleSheet.create({
   modalCancel: {
     flex: 1,
     height: 42,
-    borderRadius: 12,
-    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.09)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   modalConfirm: {
     flex: 1,
     height: 42,
-    borderRadius: 12,
+    borderRadius: 14,
     backgroundColor: Colors.dawnAmber,
     alignItems: 'center',
     justifyContent: 'center',
