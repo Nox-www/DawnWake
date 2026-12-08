@@ -19,6 +19,7 @@ import { ScreenSunriseModal } from './src/components/ScreenSunriseModal';
 import { WakeConfigState, WakeScreen } from './src/screens/WakeScreen';
 import { DeviceTestScreen } from './src/screens/DeviceTestScreen';
 import { GuardScreen } from './src/screens/GuardScreen';
+import { FrostStudyScreen } from './src/screens/FrostStudyScreen';
 import { Colors, Type } from './src/theme/tokens';
 
 const TABS: GlassTabItem[] = [
@@ -51,6 +52,7 @@ function GlimmerAppShell() {
   const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
   const [sunriseModalVisible, setSunriseModalVisible] = useState(false);
   const [sunriseDurationSec, setSunriseDurationSec] = useState(15);
+  const [studyMode, setStudyMode] = useState(true); // 默认先进入「磨砂玻璃材质示例」供验收
 
   const player = useAudioPlayer(BUILTIN_SOUNDS[0].source);
 
@@ -113,6 +115,34 @@ function GlimmerAppShell() {
   };
 
   const timeLabel = `${String(config.hour).padStart(2, '0')}:${String(config.minute).padStart(2, '0')}`;
+
+  if (studyMode) {
+    return (
+      <View style={styles.root}>
+        <StatusBar style="auto" />
+        <FrostStudyScreen
+          topInset={insets.top}
+          onEnterFullApp={() => setStudyMode(false)}
+          onStartScreenSunrise={() => {
+            stopSound();
+            setSunriseDurationSec(15);
+            setSunriseModalVisible(true);
+          }}
+        />
+        <ScreenSunriseModal
+          visible={sunriseModalVisible}
+          durationSeconds={sunriseDurationSec}
+          curve={config.curve}
+          alarmTimeLabel={timeLabel}
+          onReachPeak={() => previewSound(config.soundId, config.customMp3Uri)}
+          onClose={() => {
+            stopSound();
+            setSunriseModalVisible(false);
+          }}
+        />
+      </View>
+    );
+  }
 
   return (
     <View style={styles.root}>
