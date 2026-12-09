@@ -108,6 +108,7 @@ fun SkyspaceMainScreen(
     onStopPreviewSound: () -> Unit,
     onPlayVibrationTest: () -> Unit,
     onStart15SecSunriseDemo: () -> Unit,
+    onSchedule10SecLockscreenTest: () -> Unit,
     onDismissActiveWake: () -> Unit,
     onRefreshGuard: () -> Unit,
     onGuardActionClick: (String) -> Unit,
@@ -836,7 +837,7 @@ fun SkyspaceMainScreen(
 
                 HorizontalDivider(color = palette.separator)
 
-                // OPPO ColorOS 15 专属防杀三步
+                // OPPO ColorOS 15 专属防杀与息屏点亮必开项
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -845,27 +846,34 @@ fun SkyspaceMainScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("OPPO ColorOS 15 专属防杀三步", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                    Text("OPPO ColorOS 15 息屏点亮必开四步", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                     Text(
-                        text = "1. 允许自启动：打开「允许自启动」与「关联启动」\n" +
-                            "2. 耗电管理：开启「允许完全后台行为」\n" +
-                            "3. 多任务加锁：最近任务右上角「⋮」→「锁定」",
+                        text = "1. 后台弹出界面（最关键！息屏亮屏必须开）：点下方「应用详情」→ 权限 → 开启「后台弹出界面」与「锁屏显示」\n" +
+                            "2. 允许自启动：打开「允许自启动」与「关联启动」\n" +
+                            "3. 耗电管理：开启「允许完全后台行为」\n" +
+                            "4. 多任务加锁：最近任务右上角「⋮」→「锁定」",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.textSecondary
                     )
+                    Button(
+                        onClick = onSchedule10SecLockscreenTest,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.dawnAmber)
+                    ) {
+                        Text("息屏 10 秒点亮实测（点完立刻按电源键息屏）")
+                    }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = onOpenColorOsAutoStart,
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.dawnAmber)
-                        ) {
-                            Text("跳转自启动")
-                        }
                         OutlinedButton(
                             onClick = onOpenAppDetails,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("应用耗电", color = palette.textPrimary)
+                            Text("应用详情/权限", color = palette.textPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenColorOsAutoStart,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("自启动管理", color = palette.textPrimary)
                         }
                     }
                 }

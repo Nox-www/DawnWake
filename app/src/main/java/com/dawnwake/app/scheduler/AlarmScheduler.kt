@@ -93,6 +93,35 @@ class AlarmScheduler(private val context: Context) {
         return times
     }
 
+    /**
+     * 10 秒息屏点亮真机自测：通过真实 setAlarmClock 在 10 秒后触发日出演示，
+     * 用户点击后立刻按电源键息屏，即可现场验证明早能否自动亮屏。
+     */
+    fun scheduleLockscreenWakeTest(delaySeconds: Int = 10): Boolean {
+        val triggerAt = System.currentTimeMillis() + delaySeconds * 1000L
+        val showIntent = PendingIntent.getActivity(
+            context,
+            REQ_SHOW_APP,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val demoPending = createReceiverPendingIntent(
+            requestCode = REQ_LOCKSCREEN_TEST,
+            action = AlarmTriggerReceiver.ACTION_LOCKSCREEN_DEMO,
+            targetAlarmMillis = triggerAt + 15_000L,
+            lightStartMillis = triggerAt
+        )
+        return try {
+            alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showIntent), demoPending)
+            true
+        } catch (e: SecurityException) {
+            Log.e(TAG, "Exact alarm permission denied for lockscreen test", e)
+            false
+        }
+    }
+
     fun cancel(alarmId: Int = 1) {
         val lightPending = createReceiverPendingIntent(
             requestCode = REQ_LIGHT_START + alarmId,
@@ -134,6 +163,7 @@ class AlarmScheduler(private val context: Context) {
         private const val REQ_SHOW_APP = 100
         private const val REQ_LIGHT_START = 1000
         private const val REQ_ALARM_BACKUP = 2000
+        private const val REQ_LOCKSCREEN_TEST = 3000
 
         /**
          * 计算下一次闹钟正点时间与启光时间。

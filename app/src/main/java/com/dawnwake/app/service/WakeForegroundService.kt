@@ -38,7 +38,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * 微光核心前台服务（支持默认「屏幕日出光 1600K→5600K」与可选「手电筒 4 档光」）
+ * 微光核心前台服务（专攻 Android 15 / ColorOS 15 息屏锁屏稳定点亮）
+ *
+ * 关键修复：
+ * 1. 前台常驻通知（ID=7001）与全屏点亮通知（ID=7002）完全分离，避免进度刷新覆盖 FullScreenIntent。
+ * 2. 全屏点亮通知不设 setSilent(true)（通道本身已静音），防止 ColorOS 抑制 FullScreenIntent。
+ * 3. 点亮瞬间申请短暂 SCREEN_BRIGHT_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP 物理唤醒屏幕并交接给 WakeAlarmActivity。
  */
 class WakeForegroundService : Service() {
 
@@ -50,7 +55,8 @@ class WakeForegroundService : Service() {
     private lateinit var audioPlayer: HeadphoneOnlyAlarmPlayer
     private lateinit var vibrationEngine: MicroVibrationEngine
 
-    private var wakeLock: PowerManager.WakeLock? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var screenWakeLock: PowerManager.WakeLock? = null
     private var rampJob: Job? = null
     private var isDemoSession: Boolean = false
 
@@ -74,8 +80,8 @@ class WakeForegroundService : Service() {
                 isDemoSession = false
                 val targetMillis = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_TARGET_ALARM_MILLIS, 0L)
                 val startMillis = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_LIGHT_START_MILLIS, System.currentTimeMillis())
-                startAsForeground(buildNotification("微光日出已启动", "正在执行无级屏幕日出唤醒...", fullScreen = true))
-                acquireWakeLock(timeoutMs = 75 * 60 * 1000L)
+                startAsForeground(buildOngoingNotification("微光日出已启动", "正在执行无级屏幕日出唤醒..."))
+                acquireCpuWakeLock(timeoutMs = 75 * 60 * 1000L)
                 serviceScope.launch {
                     val config = repository.getAlarmConfig()
                     runSunriseRamp(config, startMillis, targetMillis)
@@ -87,8 +93,8 @@ class WakeForegroundService : Service() {
                     return START_NOT_STICKY
                 }
                 isDemoSession = false
-                startAsForeground(buildNotification("微光 · 到达唤醒时间", "已达日出峰值，点击关闭", fullScreen = true))
-                acquireWakeLock(timeoutMs = 20 * 60 * 1000L)
+                startAsForeground(buildOngoingNotification("微光 · 到达唤醒时间", "已达日出峰值，点击关闭"))
+                acquireCpuWakeLock(timeoutMs = 20 * 60 * 1000L)
                 serviceScope.launch {
                     val config = repository.getAlarmConfig()
                     enterPeakAlarmPhase(config)
@@ -97,8 +103,8 @@ class WakeForegroundService : Service() {
 
             ACTION_START_DEMO -> {
                 isDemoSession = true
-                startAsForeground(buildNotification("微光 · 15 秒屏幕日出演示", "1600K 深红 → 5600K 晨白", fullScreen = true))
-                acquireWakeLock(timeoutMs = 2 * 60 * 1000L)
+                startAsForeground(buildOngoingNotification("微光 · 15 秒屏幕日出演示", "1600K 深红 → 5600K 晨白"))
+                acquireCpuWakeLock(timeoutMs = 2 * 60 * 1000L)
                 serviceScope.launch {
                     val config = repository.getAlarmConfig()
                     val now = System.currentTimeMillis()
@@ -123,9 +129,12 @@ class WakeForegroundService : Service() {
         val effectiveStart = startMillis.coerceAtMost(effectiveTarget - 1_000L)
         val totalSpanMs = (effectiveTarget - effectiveStart).coerceAtLeast(1_000L)
 
-        // 屏幕日出模式：启光瞬间立即点亮锁屏全屏画布
+        // 屏幕日出模式：物理唤醒息屏 + 发送独立 FullScreenIntent 通知 + 尝试直接拉起
         if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
-            launchWakeActivity()
+            wakeScreenAndLaunchActivity(
+                title = "微光 · 屏幕日出已点亮",
+                body = "1600K 深红 → 5600K 晨白正在渐亮"
+            )
         }
 
         val tickMs = if (isDemoSession) 120L else 1000L
@@ -164,20 +173,18 @@ class WakeForegroundService : Service() {
                     remainingSecondsToAlarm = remainingSec
                 )
 
+                // 只更新 7001 常驻进度通知，绝不覆盖 7002 全屏点亮通知！
                 if (!isDemoSession) {
                     val minLeft = remainingSec / 60
                     val secLeft = remainingSec % 60
                     val timeStr = if (minLeft > 0) "${minLeft}分${secLeft}秒" else "${secLeft}秒"
-                    updateNotification(
-                        buildNotification(
-                            title = if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
-                                "微光屏幕日出 · ${(progress * 100).toInt()}%"
-                            } else {
-                                "微光手电筒 · 第 $targetLevel / $maxLevel 档"
-                            },
-                            body = "距离闹钟还有 $timeStr · ${if (hp.isConnected) "耳机已就绪" else "未接耳机将保持静音"}",
-                            fullScreen = false
-                        )
+                    updateOngoingNotification(
+                        title = if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
+                            "微光屏幕日出 · ${(progress * 100).toInt()}%"
+                        } else {
+                            "微光手电筒 · 第 $targetLevel / $maxLevel 档"
+                        },
+                        body = "距离闹钟还有 $timeStr · ${if (hp.isConnected) "耳机已就绪" else "未接耳机将保持静音"}"
                     )
                 }
 
@@ -233,21 +240,83 @@ class WakeForegroundService : Service() {
             )
         }
 
-        updateNotification(
-            buildNotification(
-                title = "早安 · ${config.label}",
-                body = if (hp.isConnected) "日出已达峰值 · 耳机轻柔响铃中" else "日出已达峰值 · 未接耳机已保持静音",
-                fullScreen = true
-            )
+        wakeScreenAndLaunchActivity(
+            title = "早安 · ${config.label}",
+            body = if (hp.isConnected) "日出已达峰值 · 耳机轻柔响铃中" else "日出已达峰值 · 未接耳机已保持静音"
+        )
+    }
+
+    /**
+     * 三重保险点亮息屏并弹出全屏唤醒页（专治 Android 15 / ColorOS 15 息屏不亮问题）：
+     * 1. 申请 15 秒 SCREEN_BRIGHT_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP 物理唤醒屏幕；
+     * 2. 通过独立 ID (7002) 在 IMPORTANCE_HIGH 通道发送高优先级 FullScreenIntent 通知；
+     * 3. 同步尝试 startActivity() 作为双保险。
+     */
+    @Suppress("DEPRECATION")
+    private fun wakeScreenAndLaunchActivity(title: String, body: String) {
+        // 1. 物理唤醒屏幕硬件
+        releaseScreenWakeLock()
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        screenWakeLock = pm.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                PowerManager.ON_AFTER_RELEASE,
+            "Glimmer:ScreenWakeHandoff"
+        ).apply {
+            setReferenceCounted(false)
+            acquire(15_000L)
+        }
+
+        // 2. 独立高优先级 FullScreenIntent 通知（不设 setSilent，确保系统直接弹起全屏 Activity）
+        val wakeIntent = Intent(this, WakeAlarmActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+        }
+        val fullScreenPending = PendingIntent.getActivity(
+            this,
+            20,
+            wakeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        launchWakeActivity()
+        val dismissIntent = Intent(this, WakeForegroundService::class.java).apply {
+            action = ACTION_DISMISS
+        }
+        val dismissPending = PendingIntent.getService(
+            this,
+            21,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val fsiNotification = NotificationCompat.Builder(this, DawnWakeApp.CHANNEL_ALARM_FULLSCREEN)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(fullScreenPending)
+            .setFullScreenIntent(fullScreenPending, true)
+            .addAction(0, "关闭微光", dismissPending)
+            .build()
+
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIFICATION_ID_FULLSCREEN, fsiNotification)
+
+        // 3. 同步尝试直接启动（已授「后台弹出界面」权限时毫秒级响应）
+        runCatching { startActivity(wakeIntent) }
     }
 
     private fun startFiveMinuteSnooze() {
         rampJob?.cancel()
         audioPlayer.stop()
         vibrationEngine.stop()
+        cancelFullScreenNotification()
 
         val maxLevel = torchController.hardwareInfo.maxStrengthLevel
         val snoozeMs = 5 * 60_000L
@@ -275,12 +344,9 @@ class WakeForegroundService : Service() {
                 )
                 val min = remSec / 60
                 val sec = remSec % 60
-                updateNotification(
-                    buildNotification(
-                        title = "小睡 5 分钟 · 保持微光",
-                        body = "还有 ${min}分${sec}秒 再次唤醒",
-                        fullScreen = false
-                    )
+                updateOngoingNotification(
+                    title = "小睡 5 分钟 · 保持微光",
+                    body = "还有 ${min}分${sec}秒 再次唤醒"
                 )
                 if (remSec <= 0) break
                 delay(1000L)
@@ -295,6 +361,8 @@ class WakeForegroundService : Service() {
         audioPlayer.stop()
         vibrationEngine.stop()
         torchController.turnOff()
+        cancelFullScreenNotification()
+        releaseScreenWakeLock()
 
         _runtimeState.value = WakeRuntimeState(
             phase = WakePhase.IDLE,
@@ -319,13 +387,9 @@ class WakeForegroundService : Service() {
         }
     }
 
-    private fun launchWakeActivity() {
-        val activityIntent = Intent(this, WakeAlarmActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        runCatching { startActivity(activityIntent) }
+    private fun cancelFullScreenNotification() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(NOTIFICATION_ID_FULLSCREEN)
     }
 
     private fun updateHeadphoneInState() {
@@ -339,28 +403,22 @@ class WakeForegroundService : Service() {
     private fun startAsForeground(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
-                NOTIFICATION_ID,
+                NOTIFICATION_ID_ONGOING,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             )
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            startForeground(NOTIFICATION_ID_ONGOING, notification)
         }
     }
 
-    private fun updateNotification(notification: Notification) {
+    private fun updateOngoingNotification(title: String, body: String) {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, notification)
+        manager.notify(NOTIFICATION_ID_ONGOING, buildOngoingNotification(title, body))
     }
 
-    private fun buildNotification(title: String, body: String, fullScreen: Boolean): Notification {
-        val channelId = if (fullScreen) {
-            DawnWakeApp.CHANNEL_ALARM_FULLSCREEN
-        } else {
-            DawnWakeApp.CHANNEL_LIGHT_WAKE
-        }
-
+    private fun buildOngoingNotification(title: String, body: String): Notification {
         val wakeIntent = Intent(this, WakeAlarmActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -381,37 +439,36 @@ class WakeForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val builder = NotificationCompat.Builder(this, channelId)
+        return NotificationCompat.Builder(this, DawnWakeApp.CHANNEL_LIGHT_WAKE)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
             .setContentText(body)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setPriority(if (fullScreen) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(contentPending)
             .addAction(0, "关闭微光", dismissPending)
             .setSilent(true)
-
-        if (fullScreen) {
-            builder.setFullScreenIntent(contentPending, true)
-        }
-        return builder.build()
+            .build()
     }
 
-    private fun acquireWakeLock(timeoutMs: Long) {
-        releaseWakeLock()
+    private fun acquireCpuWakeLock(timeoutMs: Long) {
+        releaseCpuWakeLock()
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Glimmer:SunriseService").apply {
+        cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Glimmer:SunriseCpu").apply {
             setReferenceCounted(false)
             acquire(timeoutMs)
         }
     }
 
-    private fun releaseWakeLock() {
-        wakeLock?.let { lock ->
-            if (lock.isHeld) runCatching { lock.release() }
-        }
-        wakeLock = null
+    private fun releaseCpuWakeLock() {
+        cpuWakeLock?.let { if (it.isHeld) runCatching { it.release() } }
+        cpuWakeLock = null
+    }
+
+    private fun releaseScreenWakeLock() {
+        screenWakeLock?.let { if (it.isHeld) runCatching { it.release() } }
+        screenWakeLock = null
     }
 
     override fun onDestroy() {
@@ -420,7 +477,9 @@ class WakeForegroundService : Service() {
         vibrationEngine.stop()
         torchController.turnOff()
         headphoneGuard.stopMonitoring()
-        releaseWakeLock()
+        cancelFullScreenNotification()
+        releaseScreenWakeLock()
+        releaseCpuWakeLock()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -434,7 +493,8 @@ class WakeForegroundService : Service() {
         const val ACTION_SNOOZE = "com.dawnwake.app.service.SNOOZE"
         const val ACTION_DISMISS = "com.dawnwake.app.service.DISMISS"
 
-        private const val NOTIFICATION_ID = 7001
+        private const val NOTIFICATION_ID_ONGOING = 7001
+        private const val NOTIFICATION_ID_FULLSCREEN = 7002
 
         private val _runtimeState = MutableStateFlow(WakeRuntimeState())
         val runtimeState: StateFlow<WakeRuntimeState> = _runtimeState.asStateFlow()

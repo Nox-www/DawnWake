@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -211,6 +212,15 @@ class MainActivity : ComponentActivity() {
                             action = WakeForegroundService.ACTION_START_DEMO
                         }
                     )
+                },
+                onSchedule10SecLockscreenTest = {
+                    stopPreview()
+                    val ok = alarmScheduler.scheduleLockscreenWakeTest(10)
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (ok) "已预约 10 秒后亮屏测试，请立刻按电源键息屏！" else "请先开启「精确闹钟调度」权限",
+                        Toast.LENGTH_LONG
+                    ).show()
                 },
                 onDismissActiveWake = {
                     startService(
