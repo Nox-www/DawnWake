@@ -1,15 +1,15 @@
-name: Build DawnWake APK
+name: Build & Verify Glimmer v2.0.0 APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, 'test/**' ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-apk:
+  build-and-verify:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -26,28 +26,103 @@ jobs:
         with:
           gradle-version: 8.10.2
 
-      - name: Run Unit Tests
-        run: gradle testDebugUnitTest
+      - name: Run Unit & Robolectric Background-ScreenOff Lifecycle Tests
+        run: gradle testDebugUnitTest --info
 
-      - name: Build Debug APK
+      - name: Build v2.0.0 APK
         run: gradle assembleDebug
 
-      - name: Rename APK for direct download
-        run: cp app/build/outputs/apk/debug/app-debug.apk DawnWake-latest.apk
+      - name: Enable KVM for Real Android Emulator E2E Test
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
 
-      - name: Publish Direct APK to GitHub Releases
-        uses: softprops/action-gh-release@v2
+      - name: Real Android OS Emulator E2E Test (App in Background + Screen OFF -> Auto Wake)
+        uses: reactivecircus/android-emulator-runner@v2
         with:
-          tag_name: latest
-          name: DawnWake 最新版安装包
-          body: |
-            自动构建的最新版本（Commit: `${{ github.sha }}`）。
-            直接点击下方 **DawnWake-latest.apk** 即可在手机或电脑下载安装，无需解压。
-          files: DawnWake-latest.apk
-          make_latest: true
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: Nexus 6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            set -e
+            echo "=== 1. Installing Glimmer v2.0.0 APK ==="
+            adb wait-for-device
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            PKG="com.dawnwake.app.debug"
 
-      - name: Upload APK Artifact
+            echo "=== 2. Granting runtime & special permissions ==="
+            adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS || true
+            adb shell pm grant $PKG android.permission.BLUETOOTH_CONNECT || true
+            adb shell appops set $PKG SYSTEM_ALERT_WINDOW allow || true
+            adb shell appops set $PKG SCHEDULE_EXACT_ALARM allow || true
+            adb shell appops set $PKG USE_FULL_SCREEN_INTENT allow || true
+            adb shell dumpsys deviceidle whitelist +$PKG || true
+
+            echo "=== 3. Launching MainActivity & scheduling 8s real AlarmClock ==="
+            adb shell input keyevent 82
+            sleep 1
+            adb shell am start -n $PKG/com.dawnwake.app.MainActivity --ez e2e_lockscreen_test true
+            sleep 2
+
+            echo "=== 4. Moving app to BACKGROUND (KEYCODE_HOME) ==="
+            adb shell input keyevent KEYCODE_HOME
+            sleep 1
+            TOP_BEFORE=$(adb shell dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity" | head -n 3 || true)
+            echo "Foreground before sleep (should be Launcher, NOT Glimmer): $TOP_BEFORE"
+
+            echo "=== 5. Turning physical screen OFF (KEYCODE_SLEEP) ==="
+            adb shell input keyevent KEYCODE_SLEEP
+            sleep 2
+            WAKE_OFF=$(adb shell dumpsys power | grep -E "mWakefulness=" | head -n 1 || true)
+            echo "Power state after KEYCODE_SLEEP: $WAKE_OFF"
+
+            echo "=== 6. Waiting 11s for AlarmClock to fire from BACKGROUND + SCREEN OFF ==="
+            sleep 11
+
+            WAKE_AFTER=$(adb shell dumpsys power | grep -E "mWakefulness=|Display Power" || true)
+            ACT_AFTER=$(adb shell dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity|mFocusedApp" || true)
+            WIN_AFTER=$(adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" || true)
+
+            echo "=== Power state AFTER alarm ==="
+            echo "$WAKE_AFTER"
+            echo "=== Activity state AFTER alarm ==="
+            echo "$ACT_AFTER"
+            echo "=== Window state AFTER alarm ==="
+            echo "$WIN_AFTER"
+
+            echo "$WAKE_AFTER" | grep -E "Awake|state=ON"
+            echo "$ACT_AFTER $WIN_AFTER" | grep -E "WakeAlarmActivity"
+            echo "=== SUCCESS: Screen physically woke from OFF -> ON and WakeAlarmActivity is on top from background! ==="
+
+      - name: Prepare Release APKs
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Glimmer-v2.0.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk DawnWake-latest.apk
+
+      - name: Upload Verified v2.0.0 APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DawnWake-OPPO-debug-apk
-          path: DawnWake-latest.apk
+          name: Glimmer-v2.0.0-verified-apk
+          path: Glimmer-v2.0.0.apk
+
+      - name: Publish v2.0.0 to GitHub Releases (only on main after all E2E tests pass)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.0.0
+          name: 微光 Glimmer v2.0.0（后台息屏点亮修复版）
+          body: |
+            ### 微光 Glimmer v2.0.0（已通过真实 Android 系统「切后台 + 息屏 → 自动亮屏日出」全链路自动化实测）
+            - **修复后台息屏不亮屏**：重构为 `AlarmManager.setAlarmClock` 特权直拉锁屏 Activity + 非交互态 `FullScreenIntent` + 独立锁屏任务栈 + `WindowManager` 锁屏日出层多重保障（适配 Android 14~17 / ColorOS 17）。
+            - **修复启动竞态自毁**：修复首帧 `IDLE` 状态误触发页面自动退出的竞态问题。
+            - **一键后台息屏实测**：「次日守护」内的 10 秒实测现会自动将应用切入后台，按电源键息屏即可真机验证。
+
+            直接点击下方 **`Glimmer-v2.0.0.apk`**（或兼容旧直链名 `DawnWake-latest.apk`）即可下载安装。
+          files: |
+            Glimmer-v2.0.0.apk
+            DawnWake-latest.apk
+          make_latest: true

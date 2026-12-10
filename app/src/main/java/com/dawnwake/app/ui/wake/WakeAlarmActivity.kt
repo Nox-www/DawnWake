@@ -33,61 +33,63 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.dawnwake.app.data.LightSourceMode
 import com.dawnwake.app.data.WakePhase
 import com.dawnwake.app.engine.LightCurveEngine
+import com.dawnwake.app.receiver.AlarmTriggerReceiver
 import com.dawnwake.app.service.WakeForegroundService
 import com.dawnwake.app.ui.theme.DawnWakeTheme
 
 /**
- * 锁屏全屏屏幕日出唤醒页（1600K 深红 → 5600K 晨白 · 无级硬件亮度调节）
+ * 锁屏全屏屏幕日出唤醒页（v2.0.0）
+ *
+ * 关键修复：
+ * 1. 支持被 AlarmManager.setAlarmClock 直接拉起，并在前台可见态立即拉起 WakeForegroundService。
+ * 2. 修复首帧 state.phase == IDLE 误触发 finish() 的竞态自毁 Bug：仅在观测到活跃状态后回落至 IDLE 才自动关闭。
+ * 3. 初始亮度从 6% + 可见 1600K 深红余烬起亮，亮屏即清晰可见。
  */
 class WakeAlarmActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        setShowWhenLocked(true)
-        setTurnScreenOn(true)
-        @Suppress("DEPRECATION")
-        window.addFlags(
-            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
-                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-        )
+        applyLockscreenWakeFlags()
+        handleAlarmClockLaunchIfNeeded(intent)
 
         setContent {
             DawnWakeTheme(darkTheme = true) {
                 val state by WakeForegroundService.runtimeState.collectAsState()
                 var controlsVisible by remember { mutableStateOf(true) }
+                var hasObservedActiveWake by remember { mutableStateOf(state.phase != WakePhase.IDLE) }
 
-                // 如果服务回到 IDLE 则自动关闭全屏页
+                // 仅在真正进入过唤醒阶段、且随后被关闭回到 IDLE 时才自动退出（彻底杜绝启动首帧自毁）
                 LaunchedEffect(state.phase) {
-                    if (state.phase == WakePhase.IDLE) {
+                    if (state.phase != WakePhase.IDLE) {
+                        hasObservedActiveWake = true
+                    } else if (hasObservedActiveWake) {
                         finish()
                     }
                 }
 
                 val intensity = LightCurveEngine.continuousIntensity(state.progress, state.curveType)
 
-                // 屏幕日出模式：实时将窗口硬件亮度从 2% 无级拉升到 100%（OPPO Find X8 Ultra ~800 nit）
+                // 屏幕日出模式：实时将窗口硬件亮度从 6% 无级拉升到 100%（OPPO Find X8 Ultra ~800 nit）
                 LaunchedEffect(intensity, state.lightSourceMode) {
                     if (state.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
                         val lp = window.attributes
-                        lp.screenBrightness = (0.02f + intensity * 0.98f).coerceIn(0.02f, 1.0f)
+                        lp.screenBrightness = (0.06f + intensity * 0.94f).coerceIn(0.06f, 1.0f)
                         window.attributes = lp
                     }
                 }
 
-                val (topColor, bottomColor, kelvin) = sunriseColorsFor(intensity)
+                val (topArgb, bottomArgb, kelvin) = SunrisePaletteMath.colorsFor(intensity)
                 val isBright = state.lightSourceMode == LightSourceMode.SCREEN_SUNRISE && intensity > 0.62f
                 val fgPrimary = if (isBright) Color(0xFF1A140E) else Color(0xFFFAF5EC)
                 val fgSecondary = if (isBright) Color(0xB31A140E) else Color(0xB8FAF5EC)
 
                 val bgBrush = if (state.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
-                    Brush.verticalGradient(listOf(topColor, bottomColor))
+                    Brush.verticalGradient(listOf(Color(topArgb), Color(bottomArgb)))
                 } else {
                     Brush.verticalGradient(listOf(Color(0xFF0C152B), Color(0xFF070D1C)))
                 }
@@ -117,7 +119,7 @@ class WakeAlarmActivity : ComponentActivity() {
                                 if (state.phase == WakePhase.ALARM_RINGING) {
                                     "屏幕日出已达峰值 · ${kelvin}K · 100% 亮度"
                                 } else {
-                                    "屏幕日出渐亮中 · ${kelvin}K · ${(2 + intensity * 98).toInt()}% 亮度"
+                                    "屏幕日出渐亮中 · ${kelvin}K · ${(6 + intensity * 94).toInt()}% 亮度"
                                 }
                             } else {
                                 "手电筒第 ${state.currentTorchLevel}/${state.maxTorchLevel} 档"
@@ -185,6 +187,74 @@ class WakeAlarmActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyLockscreenWakeFlags()
+        handleAlarmClockLaunchIfNeeded(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        isCurrentlyVisible = true
+        // 通知前台服务 Activity 已成功占据锁屏前台，无需显示悬浮窗兜底
+        runCatching {
+            startService(
+                Intent(this, WakeForegroundService::class.java).apply {
+                    action = WakeForegroundService.ACTION_NOTIFY_ACTIVITY_VISIBLE
+                }
+            )
+        }
+    }
+
+    override fun onStop() {
+        isCurrentlyVisible = false
+        super.onStop()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyLockscreenWakeFlags() {
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_ALLOW_LOCK_WHILE_SCREEN_ON
+        )
+        val lp = window.attributes
+        if (lp.screenBrightness < 0.06f) {
+            lp.screenBrightness = 0.06f
+            window.attributes = lp
+        }
+    }
+
+    private fun handleAlarmClockLaunchIfNeeded(launchIntent: Intent?) {
+        val fromAlarm = launchIntent?.getBooleanExtra(EXTRA_FROM_ALARM_CLOCK, false) == true
+        if (!fromAlarm) return
+
+        val isDemo = launchIntent?.getBooleanExtra(EXTRA_IS_DEMO, false) == true
+        val startMillis = launchIntent?.getLongExtra(
+            AlarmTriggerReceiver.EXTRA_LIGHT_START_MILLIS,
+            System.currentTimeMillis()
+        ) ?: System.currentTimeMillis()
+        val targetMillis = launchIntent?.getLongExtra(
+            AlarmTriggerReceiver.EXTRA_TARGET_ALARM_MILLIS,
+            startMillis + 15_000L
+        ) ?: (startMillis + 15_000L)
+
+        val serviceIntent = Intent(this, WakeForegroundService::class.java).apply {
+            action = if (isDemo) {
+                WakeForegroundService.ACTION_START_DEMO
+            } else {
+                WakeForegroundService.ACTION_START_LIGHT_WAKE
+            }
+            putExtra(AlarmTriggerReceiver.EXTRA_LIGHT_START_MILLIS, startMillis)
+            putExtra(AlarmTriggerReceiver.EXTRA_TARGET_ALARM_MILLIS, targetMillis)
+        }
+        ContextCompat.startForegroundService(this, serviceIntent)
+    }
+
     private fun snoozeAndFinish() {
         startService(
             Intent(this, WakeForegroundService::class.java).apply {
@@ -203,41 +273,12 @@ class WakeAlarmActivity : ComponentActivity() {
         finish()
     }
 
-    private fun sunriseColorsFor(u: Float): Triple<Color, Color, Int> {
-        val x = u.coerceIn(0f, 1f)
-        return when {
-            x < 0.25f -> {
-                val t = x / 0.25f
-                Triple(
-                    lerp(Color(0xFF140604), Color(0xFF8E250E), t),
-                    lerp(Color(0xFF080304), Color(0xFF400F0A), t),
-                    (1600 + (500 * t)).toInt()
-                )
-            }
-            x < 0.55f -> {
-                val t = (x - 0.25f) / 0.30f
-                Triple(
-                    lerp(Color(0xFF8E250E), Color(0xFFE87624), t),
-                    lerp(Color(0xFF400F0A), Color(0xFFB03E16), t),
-                    (2100 + (1100 * t)).toInt()
-                )
-            }
-            x < 0.82f -> {
-                val t = (x - 0.55f) / 0.27f
-                Triple(
-                    lerp(Color(0xFFE87624), Color(0xFFFCCE7E), t),
-                    lerp(Color(0xFFB03E16), Color(0xFFF2A24C), t),
-                    (3200 + (1300 * t)).toInt()
-                )
-            }
-            else -> {
-                val t = (x - 0.82f) / 0.18f
-                Triple(
-                    lerp(Color(0xFFFCCE7E), Color(0xFFFFF9EE), t),
-                    lerp(Color(0xFFF2A24C), Color(0xFFFFEACC), t),
-                    (4500 + (1100 * t)).toInt()
-                )
-            }
-        }
+    companion object {
+        const val ACTION_ALARM_CLOCK_DIRECT_LAUNCH = "com.dawnwake.app.action.ALARM_CLOCK_DIRECT_LAUNCH"
+        const val EXTRA_FROM_ALARM_CLOCK = "extra_from_alarm_clock"
+        const val EXTRA_IS_DEMO = "extra_is_demo"
+
+        @Volatile
+        var isCurrentlyVisible: Boolean = false
     }
 }

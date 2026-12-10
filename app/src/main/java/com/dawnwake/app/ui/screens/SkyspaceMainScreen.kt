@@ -217,7 +217,7 @@ fun SkyspaceMainScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "GLIMMER",
+                        text = "GLIMMER v2.0.0",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.textSecondary,
                         modifier = Modifier.padding(bottom = 3.dp)
@@ -837,7 +837,7 @@ fun SkyspaceMainScreen(
 
                 HorizontalDivider(color = palette.separator)
 
-                // OPPO ColorOS 15 专属防杀与息屏点亮必开项
+                // OPPO ColorOS 17 / Android 17 专属防杀与后台息屏点亮必开项
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -846,9 +846,9 @@ fun SkyspaceMainScreen(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("OPPO ColorOS 15 息屏点亮必开四步", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                    Text("ColorOS 17 后台息屏点亮必开四步", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                     Text(
-                        text = "1. 后台弹出界面（最关键！息屏亮屏必须开）：点下方「应用详情」→ 权限 → 开启「后台弹出界面」与「锁屏显示」\n" +
+                        text = "1. 悬浮窗 + 后台弹出界面（必开）：先开启上方「悬浮窗」，再点下方「应用详情/权限」→ 权限管理 → 开启「后台弹出界面」与「锁屏显示」\n" +
                             "2. 允许自启动：打开「允许自启动」与「关联启动」\n" +
                             "3. 耗电管理：开启「允许完全后台行为」\n" +
                             "4. 多任务加锁：最近任务右上角「⋮」→「锁定」",
@@ -856,11 +856,14 @@ fun SkyspaceMainScreen(
                         color = palette.textSecondary
                     )
                     Button(
-                        onClick = onSchedule10SecLockscreenTest,
+                        onClick = {
+                            showGuardSheet = false
+                            onSchedule10SecLockscreenTest()
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = palette.dawnAmber)
                     ) {
-                        Text("息屏 10 秒点亮实测（点完立刻按电源键息屏）")
+                        Text("切后台 + 息屏 10 秒点亮实测（点完即自动退后台，请立刻息屏）")
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(

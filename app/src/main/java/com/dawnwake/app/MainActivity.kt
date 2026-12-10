@@ -55,8 +55,19 @@ class MainActivity : ComponentActivity() {
         previewAudioPlayer = HeadphoneOnlyAlarmPlayer(applicationContext, headphoneGuard)
         vibrationEngine = MicroVibrationEngine(applicationContext)
 
+        if (intent?.getBooleanExtra(EXTRA_E2E_LOCKSCREEN_TEST, false) == true) {
+            alarmScheduler.scheduleLockscreenWakeTest(delaySeconds = 8)
+        }
+
         setContent {
             GlimmerRoot()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_E2E_LOCKSCREEN_TEST, false)) {
+            alarmScheduler.scheduleLockscreenWakeTest(delaySeconds = 8)
         }
     }
 
@@ -218,9 +229,12 @@ class MainActivity : ComponentActivity() {
                     val ok = alarmScheduler.scheduleLockscreenWakeTest(10)
                     Toast.makeText(
                         this@MainActivity,
-                        if (ok) "已预约 10 秒后亮屏测试，请立刻按电源键息屏！" else "请先开启「精确闹钟调度」权限",
+                        if (ok) "已自动切入后台！请立刻按电源键息屏，10 秒后自动亮屏日出" else "请先开启「精确闹钟调度」权限",
                         Toast.LENGTH_LONG
                     ).show()
+                    if (ok) {
+                        moveTaskToBack(true)
+                    }
                 },
                 onDismissActiveWake = {
                     startService(
@@ -248,5 +262,9 @@ class MainActivity : ComponentActivity() {
                 onOpenAppDetails = { PermissionGuardHelper.openAppDetails(this@MainActivity) }
             )
         }
+    }
+
+    companion object {
+        const val EXTRA_E2E_LOCKSCREEN_TEST = "e2e_lockscreen_test"
     }
 }
