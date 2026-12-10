@@ -199,22 +199,16 @@ class AlarmScheduler(private val context: Context) {
         }
 
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            val opts = ActivityOptions.makeBasic()
-                .setPendingIntentCreatorBackgroundActivityStartMode(
-                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                )
-            PendingIntent.getActivity(context, requestCode, intent, flags, opts.toBundle())
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            @Suppress("DEPRECATION")
-            val opts = ActivityOptions.makeBasic()
-                .setPendingIntentBackgroundActivityStartMode(
-                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                )
-            PendingIntent.getActivity(context, requestCode, intent, flags, opts.toBundle())
-        } else {
-            PendingIntent.getActivity(context, requestCode, intent, flags)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            runCatching {
+                val opts = ActivityOptions.makeBasic()
+                    .setPendingIntentCreatorBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    )
+                return PendingIntent.getActivity(context, requestCode, intent, flags, opts.toBundle())
+            }
         }
+        return PendingIntent.getActivity(context, requestCode, intent, flags)
     }
 
     private fun createReceiverPendingIntent(

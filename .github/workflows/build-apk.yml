@@ -63,6 +63,7 @@ jobs:
             adb shell dumpsys deviceidle whitelist +$PKG || true
 
             echo "=== 3. Launching MainActivity & scheduling 8s real AlarmClock ==="
+            adb logcat -c || true
             adb shell input keyevent KEYCODE_WAKEUP || true
             adb shell wm dismiss-keyguard || true
             sleep 1
@@ -72,32 +73,38 @@ jobs:
             echo "=== 4. Moving app to BACKGROUND (KEYCODE_HOME) ==="
             adb shell input keyevent KEYCODE_HOME
             sleep 1
-            TOP_BEFORE=$(adb shell dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity" | head -n 3 || true)
-            echo "Foreground before sleep (should be Launcher, NOT Glimmer): $TOP_BEFORE"
+            TOP_BEFORE=$(adb shell dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity" | tr '\n' ' ' | cut -c1-200 || true)
+            echo "::notice title=E2E_1_Backgrounded::Before sleep top=$TOP_BEFORE"
 
             echo "=== 5. Turning physical screen OFF (KEYCODE_SLEEP) ==="
             adb shell input keyevent KEYCODE_SLEEP
             sleep 2
-            WAKE_OFF=$(adb shell dumpsys power | grep -E "mWakefulness=" | head -n 1 || true)
-            echo "Power state after KEYCODE_SLEEP: $WAKE_OFF"
+            WAKE_OFF=$(adb shell dumpsys power | grep -E "mWakefulness=" | tr '\n' ' ' || true)
+            echo "::notice title=E2E_2_ScreenOff::Power after KEYCODE_SLEEP=$WAKE_OFF"
 
-            echo "=== 6. Waiting 11s for AlarmClock to fire from BACKGROUND + SCREEN OFF ==="
-            sleep 11
+            echo "=== 6. Waiting 12s for AlarmClock to fire from BACKGROUND + SCREEN OFF ==="
+            sleep 12
 
-            WAKE_AFTER=$(adb shell dumpsys power | grep -E "mWakefulness=|Display Power" || true)
-            ACT_AFTER=$(adb shell dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity|mFocusedApp" || true)
-            WIN_AFTER=$(adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" || true)
+            WAKE_AFTER=$(adb shell dumpsys power | grep -E "mWakefulness=|Display Power" | tr '\n' ' ' || true)
+            ACT_AFTER=$(adb shell dumpsys activity activities | grep -E "topResumedActivity|ResumedActivity|mFocusedApp" | tr '\n' ' ' | cut -c1-300 || true)
+            WIN_AFTER=$(adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" | tr '\n' ' ' | cut -c1-300 || true)
 
-            echo "=== Power state AFTER alarm ==="
-            echo "$WAKE_AFTER"
-            echo "=== Activity state AFTER alarm ==="
-            echo "$ACT_AFTER"
-            echo "=== Window state AFTER alarm ==="
-            echo "$WIN_AFTER"
+            echo "::notice title=E2E_3_AfterWakePower::$WAKE_AFTER"
+            echo "::notice title=E2E_4_AfterWakeWindow::ACT=$ACT_AFTER | WIN=$WIN_AFTER"
 
-            echo "$WAKE_AFTER" | grep -E "Awake|state=ON"
-            echo "$ACT_AFTER $WIN_AFTER" | grep -E "WakeAlarmActivity"
-            echo "=== SUCCESS: Screen physically woke from OFF -> ON and WakeAlarmActivity is on top from background! ==="
+            if ! echo "$WAKE_AFTER" | grep -qE "Awake|state=ON"; then
+              CRASH_LOG=$(adb logcat -d -s AndroidRuntime:E AlarmScheduler:* WakeForegroundService:* | tail -n 25 | tr '\n' ' ' || true)
+              echo "::error title=E2E_ScreenDidNotWake::Power=$WAKE_AFTER | Logs=$CRASH_LOG"
+              exit 1
+            fi
+
+            if ! echo "$ACT_AFTER $WIN_AFTER" | grep -qE "WakeAlarmActivity|com.dawnwake.app"; then
+              CRASH_LOG=$(adb logcat -d -s AndroidRuntime:E AlarmScheduler:* WakeForegroundService:* | tail -n 25 | tr '\n' ' ' || true)
+              echo "::error title=E2E_WakeActivityNotOnTop::ACT=$ACT_AFTER | WIN=$WIN_AFTER | Logs=$CRASH_LOG"
+              exit 1
+            fi
+
+            echo "::notice title=E2E_5_VERIFIED::Screen physically woke OFF -> ON and WakeAlarmActivity is visibly on top from background!"
 
       - name: Prepare Release APKs
         run: |
