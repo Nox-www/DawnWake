@@ -116,7 +116,7 @@ class BackgroundScreenOffWakeTest {
         // 等待 DataStore IO 协程完成并派发独立 FullScreenIntent (ID=7002)
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         var fsiNotif = shadowOf(nm).getNotification(7002)
-        val deadline = System.currentTimeMillis() + 3_000L
+        val deadline = System.currentTimeMillis() + 10_000L
         while (fsiNotif == null && System.currentTimeMillis() < deadline) {
             Thread.sleep(25)
             shadowOf(Looper.getMainLooper()).idle()

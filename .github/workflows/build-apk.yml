@@ -27,7 +27,15 @@ jobs:
           gradle-version: 8.10.2
 
       - name: Run Unit & Robolectric Background-ScreenOff Lifecycle Tests
-        run: gradle testDebugUnitTest --info
+        run: |
+          if ! gradle testDebugUnitTest --stacktrace; then
+            echo "Retrying once in case Robolectric MavenArtifactFetcher hit a cold-cache network blip..."
+            if ! gradle testDebugUnitTest --stacktrace; then
+              FAIL_XML=$(grep -rn -C 3 "<failure" app/build/test-results/ 2>/dev/null | tr '\n' ' ' | cut -c1-700 || true)
+              echo "::error title=UnitTestFailure::$FAIL_XML"
+              exit 1
+            fi
+          fi
 
       - name: Build v2.0.0 APK
         run: gradle assembleDebug
