@@ -63,6 +63,8 @@ object PermissionGuardHelper {
             notificationManager.canUseFullScreenIntent()
         } else true
 
+        val overlayOk = Settings.canDrawOverlays(context)
+
         val bluetoothOk = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.BLUETOOTH_CONNECT
@@ -96,9 +98,17 @@ object PermissionGuardHelper {
                 actionLabel = "允许通知"
             ),
             GuardCheckItem(
+                id = "overlay",
+                title = "悬浮窗 / 后台弹出界面（息屏必开）",
+                subtitle = "Android 15 与 ColorOS 15 切后台后息屏拉起全屏日出必需",
+                isGranted = overlayOk,
+                isRequired = true,
+                actionLabel = "去开启"
+            ),
+            GuardCheckItem(
                 id = "fullscreen_intent",
                 title = "锁屏全屏唤醒界面",
-                subtitle = "早上到达闹钟时刻自动点亮关闭界面",
+                subtitle = "早上到达闹钟时刻自动点亮全屏日出画布",
                 isGranted = fullScreenOk,
                 isRequired = true,
                 actionLabel = "去开启"
@@ -148,6 +158,18 @@ object PermissionGuardHelper {
     fun openIgnoreBatteryOptimization(context: Context) {
         val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
             data = Uri.parse("package:${context.packageName}")
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        if (!startSafely(context, intent)) {
+            openAppDetails(context)
+        }
+    }
+
+    fun openOverlaySettings(context: Context) {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
         if (!startSafely(context, intent)) {

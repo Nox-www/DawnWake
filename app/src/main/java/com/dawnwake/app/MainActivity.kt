@@ -238,6 +238,7 @@ class MainActivity : ComponentActivity() {
                         "exact_alarm" -> PermissionGuardHelper.openExactAlarmSettings(this@MainActivity)
                         "battery_opt" -> PermissionGuardHelper.openIgnoreBatteryOptimization(this@MainActivity)
                         "notifications" -> permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        "overlay" -> PermissionGuardHelper.openOverlaySettings(this@MainActivity)
                         "fullscreen_intent" -> PermissionGuardHelper.openFullScreenIntentSettings(this@MainActivity)
                         "bluetooth" -> permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
                         "accessibility" -> PermissionGuardHelper.openAccessibilitySettings(this@MainActivity)

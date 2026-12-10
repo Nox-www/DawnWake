@@ -28,15 +28,16 @@ class DawnWakeApp : Application() {
             setShowBadge(false)
         }
 
-        // 闹钟到达锁屏全屏提醒通道（静默通道，声音和极微震动由我们专属引擎严格控制）
+        // 闹钟到达锁屏全屏提醒通道（升级 v2 通道并开启绕过勿扰，确保 ColorOS 15 后台息屏必弹全屏）
         val alarmChannel = NotificationChannel(
             CHANNEL_ALARM_FULLSCREEN,
-            "光唤醒闹钟到达",
+            "微光锁屏全屏日出唤醒",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "闹钟到达时刻弹出全屏关闭界面（声音由仅耳机引擎控制，系统通道保持静音）"
+            description = "在息屏与后台状态下准时点亮屏幕并拉起全屏日出画布"
             setSound(null, null)
             enableVibration(false)
+            setBypassDnd(true)
             lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
         }
 
@@ -46,6 +47,6 @@ class DawnWakeApp : Application() {
 
     companion object {
         const val CHANNEL_LIGHT_WAKE = "dawn_light_wake_channel"
-        const val CHANNEL_ALARM_FULLSCREEN = "dawn_alarm_fullscreen_channel"
+        const val CHANNEL_ALARM_FULLSCREEN = "dawn_alarm_fullscreen_v2"
     }
 }
