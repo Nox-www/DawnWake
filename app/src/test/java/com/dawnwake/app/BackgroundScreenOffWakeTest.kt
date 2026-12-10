@@ -125,6 +125,9 @@ class BackgroundScreenOffWakeTest {
 
         assertNotNull("Dedicated FullScreenIntent notification (7002) must be posted", fsiNotif)
         assertNotNull("Notification 7002 must carry a valid fullScreenIntent", fsiNotif!!.fullScreenIntent)
+        val fsiChannel = nm.getNotificationChannel(DawnWakeApp.CHANNEL_ALARM_FULLSCREEN)
+        assertNotNull("v3 FullScreenIntent channel must exist", fsiChannel)
+        assertNotNull("v3 FullScreenIntent channel must attach 0dB silent WAV sound URI so ColorOS wakes screen", fsiChannel!!.sound)
 
         // 推进 700ms，验证物理屏幕唤醒锁已跟进获取
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(700))

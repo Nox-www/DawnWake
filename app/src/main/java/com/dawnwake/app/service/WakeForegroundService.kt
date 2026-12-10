@@ -398,15 +398,28 @@ class WakeForegroundService : Service() {
         manager.cancel(NOTIFICATION_ID_FULLSCREEN)
         manager.notify(NOTIFICATION_ID_FULLSCREEN, fsiNotification)
 
-        // 若拥有 SYSTEM_ALERT_WINDOW 后台豁免，直接拉起 Activity 同样会立即成功
-        if (Settings.canDrawOverlays(this)) {
-            runCatching { startActivity(wakeIntent) }
-        }
-
-        // 600ms 后物理点亮屏幕并检查是否需要启用悬浮窗全屏日出兜底
+        // 350ms 后使用 FULL_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP 强制点亮物理 OLED 屏幕并拉起 Activity
         serviceScope.launch {
-            delay(600L)
+            delay(350L)
+            acquirePhysicalScreenWakeLock()
+            if (!WakeAlarmActivity.isCurrentlyVisible) {
+                runCatching { startActivity(wakeIntent) }
+            }
+            // 750ms 后若 Activity 仍被后台拦截且已开悬浮窗权限，立即挂载全屏日出覆盖层
+            delay(400L)
             ensureScreenAwakeFallback()
+            // 1600ms 二次检测：若屏幕仍未点亮，再次脉冲 FULL_WAKE_LOCK 并重发非静默 FullScreenIntent
+            delay(850L)
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!pm.isInteractive && _runtimeState.value.phase != WakePhase.IDLE) {
+                manager.cancel(NOTIFICATION_ID_FULLSCREEN)
+                manager.notify(NOTIFICATION_ID_FULLSCREEN, fsiNotification)
+                delay(200L)
+                acquirePhysicalScreenWakeLock()
+                if (!WakeAlarmActivity.isCurrentlyVisible) {
+                    runCatching { startActivity(wakeIntent) }
+                }
+            }
         }
     }
 
@@ -427,7 +440,7 @@ class WakeForegroundService : Service() {
         releaseScreenWakeLock()
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         screenWakeLock = pm.newWakeLock(
-            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+            PowerManager.FULL_WAKE_LOCK or
                 PowerManager.ACQUIRE_CAUSES_WAKEUP or
                 PowerManager.ON_AFTER_RELEASE,
             "Glimmer:ScreenWakeHandoff"

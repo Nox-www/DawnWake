@@ -217,7 +217,7 @@ fun SkyspaceMainScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "GLIMMER v2.0.0",
+                        text = "GLIMMER v2.0.1",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.textSecondary,
                         modifier = Modifier.padding(bottom = 3.dp)
@@ -848,7 +848,7 @@ fun SkyspaceMainScreen(
                 ) {
                     Text("ColorOS 17 后台息屏点亮必开四步", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                     Text(
-                        text = "1. 悬浮窗 + 后台弹出界面（必开）：先开启上方「悬浮窗」，再点下方「应用详情/权限」→ 权限管理 → 开启「后台弹出界面」与「锁屏显示」\n" +
+                        text = "1. 后台弹出与锁屏亮屏（最关键）：点击下方「应用详情/权限」→ 权限管理 → 开启「后台弹出界面」与「锁屏显示」；并在「通知管理」开启允许锁屏通知与亮屏\n" +
                             "2. 允许自启动：打开「允许自启动」与「关联启动」\n" +
                             "3. 耗电管理：开启「允许完全后台行为」\n" +
                             "4. 多任务加锁：最近任务右上角「⋮」→「锁定」",

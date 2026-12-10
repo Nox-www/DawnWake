@@ -71,32 +71,30 @@ class AlarmScheduler(private val context: Context) {
         )
 
         try {
+            // ColorOS 15~17 关键修复：setAlarmClock 主通道必须绑定 BroadcastReceiver！
+            // 因为 ColorOS 会拦截/延迟后台直接拉起的 Activity PendingIntent 直到手动亮屏，
+            // 而 setAlarmClock 广播在息屏后台 100% 准时解冻并投递，再由前台服务同步触发
+            // 非静默 FullScreenIntent + FULL_WAKE_LOCK 物理亮屏 + 悬浮窗兜底！
+            alarmManager.setAlarmClock(
+                AlarmManager.AlarmClockInfo(times.lightStartMillis, showIntent),
+                lightReceiverPending
+            )
+
             if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
-                // 主触发：由 system_server 的 setAlarmClock 直接启动锁屏全屏 WakeAlarmActivity
+                // +1.2 秒直拉锁屏 Activity 双保险（AOSP 与允许后台弹出的设备可额外直拉）
                 val directActivityPending = createWakeActivityPendingIntent(
                     requestCode = REQ_DIRECT_WAKE_ACTIVITY + config.id,
                     isDemo = false,
                     lightStartMillis = times.lightStartMillis,
                     targetAlarmMillis = times.targetAlarmMillis
                 )
-                alarmManager.setAlarmClock(
-                    AlarmManager.AlarmClockInfo(times.lightStartMillis, showIntent),
-                    directActivityPending
-                )
-                // +1.2 秒服务广播双保险兜底
-                scheduleExactWakeup(times.lightStartMillis + 1_200L, lightReceiverPending)
-            } else {
-                // 手电筒模式：启光阶段保持息屏，仅启动前台调光服务
-                alarmManager.setAlarmClock(
-                    AlarmManager.AlarmClockInfo(times.lightStartMillis, showIntent),
-                    lightReceiverPending
-                )
+                scheduleExactWakeup(times.lightStartMillis + 1_200L, directActivityPending)
             }
 
             // 正点峰值兜底触发
             scheduleExactWakeup(times.targetAlarmMillis, backupPending)
 
-            Log.i(TAG, "v2 Scheduled lightStart=${times.lightStartMillis}, targetAlarm=${times.targetAlarmMillis}")
+            Log.i(TAG, "v2.0.1 Scheduled lightStart=${times.lightStartMillis}, targetAlarm=${times.targetAlarmMillis}")
         } catch (e: SecurityException) {
             Log.e(TAG, "Exact alarm permission denied", e)
             return null
@@ -138,9 +136,9 @@ class AlarmScheduler(private val context: Context) {
         return try {
             alarmManager.setAlarmClock(
                 AlarmManager.AlarmClockInfo(triggerAt, showIntent),
-                directDemoActivity
+                demoReceiverBackup
             )
-            scheduleExactWakeup(triggerAt + 1_200L, demoReceiverBackup)
+            scheduleExactWakeup(triggerAt + 1_200L, directDemoActivity)
             true
         } catch (e: SecurityException) {
             Log.e(TAG, "Exact alarm permission denied for lockscreen test", e)

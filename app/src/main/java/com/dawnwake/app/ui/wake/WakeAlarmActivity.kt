@@ -216,12 +216,22 @@ class WakeAlarmActivity : ComponentActivity() {
     private fun applyLockscreenWakeFlags() {
         setShowWhenLocked(true)
         setTurnScreenOn(true)
+        // 移除 FLAG_ALLOW_LOCK_WHILE_SCREEN_ON（该标志会允许锁屏熄灭或压制亮屏！）
         window.addFlags(
             WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
-                WindowManager.LayoutParams.FLAG_ALLOW_LOCK_WHILE_SCREEN_ON
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
         )
+        runCatching {
+            val pm = getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+            val wl = pm.newWakeLock(
+                android.os.PowerManager.FULL_WAKE_LOCK or
+                    android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                    android.os.PowerManager.ON_AFTER_RELEASE,
+                "Glimmer:ActivityTurnScreenOn"
+            )
+            wl.acquire(4_000L)
+        }
         val lp = window.attributes
         if (lp.screenBrightness < 0.06f) {
             lp.screenBrightness = 0.06f
