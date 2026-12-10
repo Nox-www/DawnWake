@@ -63,9 +63,10 @@ jobs:
             adb shell dumpsys deviceidle whitelist +$PKG || true
 
             echo "=== 3. Launching MainActivity & scheduling 8s real AlarmClock ==="
-            adb shell input keyevent 82
+            adb shell input keyevent KEYCODE_WAKEUP || true
+            adb shell wm dismiss-keyguard || true
             sleep 1
-            adb shell am start -n $PKG/com.dawnwake.app.MainActivity --ez e2e_lockscreen_test true
+            adb shell am start -W -n $PKG/com.dawnwake.app.MainActivity --ez e2e_lockscreen_test true
             sleep 2
 
             echo "=== 4. Moving app to BACKGROUND (KEYCODE_HOME) ==="

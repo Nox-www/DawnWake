@@ -108,6 +108,8 @@ class WakeForegroundService : Service() {
                 }
 
                 isDemoSession = false
+                // 毫秒级同步标记进入 LIGHT_RAMPING，彻底消除 DataStore 异步读取期间的 IDLE 空窗期
+                _runtimeState.value = _runtimeState.value.copy(phase = WakePhase.LIGHT_RAMPING)
                 startAsForeground(buildOngoingNotification("微光日出已启动", "正在执行无级屏幕日出唤醒..."))
                 acquireCpuWakeLock(timeoutMs = 75 * 60 * 1000L)
                 serviceScope.launch {
@@ -150,6 +152,10 @@ class WakeForegroundService : Service() {
                 }
 
                 isDemoSession = true
+                _runtimeState.value = _runtimeState.value.copy(
+                    phase = WakePhase.LIGHT_RAMPING,
+                    alarmTimeLabel = "15秒演示"
+                )
                 startAsForeground(buildOngoingNotification("微光 · 15 秒屏幕日出演示", "1600K 深红 → 5600K 晨白"))
                 acquireCpuWakeLock(timeoutMs = 2 * 60 * 1000L)
                 serviceScope.launch {

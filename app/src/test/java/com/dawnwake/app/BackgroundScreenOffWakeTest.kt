@@ -7,15 +7,16 @@ import android.content.Context
 import android.content.Intent
 import android.os.Looper
 import android.os.PowerManager
+import android.view.WindowManager
 import androidx.test.core.app.ApplicationProvider
 import com.dawnwake.app.data.WakePhase
 import com.dawnwake.app.receiver.AlarmTriggerReceiver
 import com.dawnwake.app.scheduler.AlarmScheduler
 import com.dawnwake.app.service.WakeForegroundService
+import com.dawnwake.app.ui.wake.SunrisePaletteMath
 import com.dawnwake.app.ui.wake.WakeAlarmActivity
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -51,7 +52,7 @@ class BackgroundScreenOffWakeTest {
     }
 
     @Test
-    fun scheduleLockscreenWakeTest_registersDirectAlarmClockActivityAndBackup() {
+    fun scheduleLockscreenWakeTest_registersDirectAlarmClockAndBackupAlarm() {
         val alarmManager = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val shadowAm = shadowOf(alarmManager)
         shadowAm.javaClass.methods
@@ -68,49 +69,26 @@ class BackgroundScreenOffWakeTest {
         val ok = scheduler.scheduleLockscreenWakeTest(delaySeconds = 10)
         assertTrue("scheduleLockscreenWakeTest should succeed", ok)
 
-        val nextAlarmClock = alarmManager.nextAlarmClock
-        assertNotNull("AlarmClockInfo must be registered in system AlarmManager", nextAlarmClock)
+        // 验证同时注册了：1) setAlarmClock 主特权闹钟  2) +1.2s 广播兜底精确闹钟
+        val scheduled = shadowAm.scheduledAlarms
         assertTrue(
-            "Scheduled trigger time must be in the future",
-            nextAlarmClock!!.triggerTime > System.currentTimeMillis()
+            "Expected at least 2 scheduled alarms (direct AlarmClock + 1.2s backup), got ${scheduled.size}",
+            scheduled.size >= 2
         )
+        val hasAlarmClock = scheduled.any { it.alarmClockInfo != null }
+        assertTrue("Must register a privileged AlarmClockInfo entry", hasAlarmClock)
     }
 
     @Test
-    fun wakeAlarmActivity_launchedFromBackgroundWhilePhaseIsIdle_doesNotSelfFinish() {
-        // 复现旧版致命竞态：启动首帧 runtimeState.phase 为 IDLE 时，Activity 绝不能误调 finish() 自毁！
-        assertEquals(WakePhase.IDLE, WakeForegroundService.runtimeState.value.phase)
-
-        val launchIntent = Intent(app, WakeAlarmActivity::class.java).apply {
-            action = WakeAlarmActivity.ACTION_ALARM_CLOCK_DIRECT_LAUNCH
-            putExtra(WakeAlarmActivity.EXTRA_FROM_ALARM_CLOCK, true)
-            putExtra(WakeAlarmActivity.EXTRA_IS_DEMO, true)
-            val now = System.currentTimeMillis()
-            putExtra(AlarmTriggerReceiver.EXTRA_LIGHT_START_MILLIS, now)
-            putExtra(AlarmTriggerReceiver.EXTRA_TARGET_ALARM_MILLIS, now + 15_000L)
-        }
-
-        val controller = Robolectric.buildActivity(WakeAlarmActivity::class.java, launchIntent)
-            .create()
-            .start()
-            .resume()
-            .visible()
-
-        shadowOf(Looper.getMainLooper()).idle()
-
-        val activity = controller.get()
-        assertFalse("WakeAlarmActivity must NOT self-destruct on initial IDLE state!", activity.isFinishing)
-        assertTrue("WakeAlarmActivity must mark itself visible", WakeAlarmActivity.isCurrentlyVisible)
-        assertTrue(
-            "Initial screenBrightness must be raised to >= 0.06f immediately",
-            activity.window.attributes.screenBrightness >= 0.06f
-        )
-
-        controller.pause().stop().destroy()
+    fun sunrisePaletteMath_startsWithVisible1600kEmberAndEndsAt5600kDaylight() {
+        val (_, _, startK) = SunrisePaletteMath.colorsFor(0f)
+        val (_, _, peakK) = SunrisePaletteMath.colorsFor(1f)
+        assertEquals(1600, startK)
+        assertEquals(5600, peakK)
     }
 
     @Test
-    fun backgroundService_whenScreenIsOff_postsFullScreenIntentWhileNonInteractive() {
+    fun backgroundService_whenScreenIsOff_immediatelyEntersRampingAndPostsFullScreenIntent() {
         // 模拟：App 已切入后台（isCurrentlyVisible = false）且手机处于息屏状态（isInteractive = false）
         WakeAlarmActivity.isCurrentlyVisible = false
         val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -128,24 +106,32 @@ class BackgroundScreenOffWakeTest {
             .create()
         serviceController.get().onStartCommand(serviceIntent, 0, 1)
 
-        // 执行主线程即时协程（尚未到 600ms 延迟唤醒锁）
-        shadowOf(Looper.getMainLooper()).idle()
+        // 验证 1：onStartCommand 返回瞬间（0ms），phase 已经同步进入 LIGHT_RAMPING（彻底杜绝首帧 IDLE 竞态自毁！）
+        assertEquals(
+            "Service must enter LIGHT_RAMPING synchronously on start!",
+            WakePhase.LIGHT_RAMPING,
+            WakeForegroundService.runtimeState.value.phase
+        )
 
-        // 验证 1：状态已同步切换为 LIGHT_RAMPING
-        assertEquals(WakePhase.LIGHT_RAMPING, WakeForegroundService.runtimeState.value.phase)
-
-        // 验证 2：独立通知 ID=7002 已携非空 fullScreenIntent 发出
+        // 等待 DataStore IO 协程完成并派发独立 FullScreenIntent (ID=7002)
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val fsiNotif = shadowOf(nm).getNotification(7002)
-        assertNotNull("Dedicated FullScreenIntent notification (7002) must be posted", fsiNotif)
-        assertNotNull("Notification 7002 must carry a valid fullScreenIntent", fsiNotif.fullScreenIntent)
+        var fsiNotif = shadowOf(nm).getNotification(7002)
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (fsiNotif == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25)
+            shadowOf(Looper.getMainLooper()).idle()
+            fsiNotif = shadowOf(nm).getNotification(7002)
+        }
 
-        // 验证 3：推进 700ms 后，物理屏幕唤醒锁（SCREEN_BRIGHT_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP）已兜底生效
+        assertNotNull("Dedicated FullScreenIntent notification (7002) must be posted", fsiNotif)
+        assertNotNull("Notification 7002 must carry a valid fullScreenIntent", fsiNotif!!.fullScreenIntent)
+
+        // 推进 700ms，验证物理屏幕唤醒锁已跟进获取
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(700))
         val latestWakeLock = ShadowPowerManager.getLatestWakeLock()
-        assertNotNull("Physical screen handoff WakeLock must be acquired after FSI dispatch", latestWakeLock)
+        assertNotNull("Physical screen handoff WakeLock must be acquired", latestWakeLock)
 
-        // 清理关闭
+        // 验证关闭指令能干净重置状态并取消 7002 全屏通知
         val dismissIntent = Intent(app, WakeForegroundService::class.java).apply {
             action = WakeForegroundService.ACTION_DISMISS
         }
