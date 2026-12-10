@@ -110,7 +110,17 @@ class WakeForegroundService : Service() {
                 isDemoSession = false
                 // 毫秒级同步标记进入 LIGHT_RAMPING，彻底消除 DataStore 异步读取期间的 IDLE 空窗期
                 _runtimeState.value = _runtimeState.value.copy(phase = WakePhase.LIGHT_RAMPING)
-                startAsForeground(buildOngoingNotification("微光日出已启动", "正在执行无级屏幕日出唤醒..."))
+                // 关键修复（v2.0.2）：首条前台通知直接携带 FullScreenIntent！
+                // 绝不先发普通通知，防止 ColorOS「锁屏来通知时亮屏」先点亮锁屏导致后续 FullScreenIntent 被降级为通知卡片！
+                startAsForeground(
+                    buildFullScreenWakeNotification(
+                        title = "微光 · 屏幕日出已点亮",
+                        body = "1600K 深红 → 5600K 晨白正在渐亮"
+                    )
+                )
+                if (!WakeAlarmActivity.isCurrentlyVisible && Settings.canDrawOverlays(this)) {
+                    runCatching { startActivity(createWakeActivityIntent()) }
+                }
                 acquireCpuWakeLock(timeoutMs = 75 * 60 * 1000L)
                 serviceScope.launch {
                     val config = repository.getAlarmConfig()
@@ -126,7 +136,15 @@ class WakeForegroundService : Service() {
                     return START_NOT_STICKY
                 }
                 isDemoSession = false
-                startAsForeground(buildOngoingNotification("微光 · 到达唤醒时间", "已达日出峰值，点击关闭"))
+                startAsForeground(
+                    buildFullScreenWakeNotification(
+                        title = "微光 · 到达唤醒时间",
+                        body = "已达日出峰值，点击关闭"
+                    )
+                )
+                if (!WakeAlarmActivity.isCurrentlyVisible && Settings.canDrawOverlays(this)) {
+                    runCatching { startActivity(createWakeActivityIntent()) }
+                }
                 acquireCpuWakeLock(timeoutMs = 20 * 60 * 1000L)
                 serviceScope.launch {
                     val config = repository.getAlarmConfig()
@@ -156,7 +174,15 @@ class WakeForegroundService : Service() {
                     phase = WakePhase.LIGHT_RAMPING,
                     alarmTimeLabel = "15秒演示"
                 )
-                startAsForeground(buildOngoingNotification("微光 · 15 秒屏幕日出演示", "1600K 深红 → 5600K 晨白"))
+                startAsForeground(
+                    buildFullScreenWakeNotification(
+                        title = "微光 · 15 秒屏幕日出演示",
+                        body = "1600K 深红 → 5600K 晨白"
+                    )
+                )
+                if (!WakeAlarmActivity.isCurrentlyVisible && Settings.canDrawOverlays(this)) {
+                    runCatching { startActivity(createWakeActivityIntent()) }
+                }
                 acquireCpuWakeLock(timeoutMs = 2 * 60 * 1000L)
                 serviceScope.launch {
                     val config = repository.getAlarmConfig()
@@ -203,15 +229,14 @@ class WakeForegroundService : Service() {
             remainingSecondsToAlarm = initialRemaining
         )
 
-        // 2. 屏幕日出模式：若 Activity 尚未在前台，触发非交互态 FullScreenIntent + 物理唤醒 + 悬浮窗三级拉起
+        // 2. 屏幕日出模式：首条前台通知已在 0ms 携带 FullScreenIntent，此处仅启动唤醒锁与界面兜底接力
         if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
             if (!WakeAlarmActivity.isCurrentlyVisible) {
-                wakeScreenAndLaunchActivity(
+                scheduleWakeHandoffFallback(
                     title = "微光 · 屏幕日出已点亮",
                     body = "1600K 深红 → 5600K 晨白正在渐亮"
                 )
             } else {
-                // Activity 已由 setAlarmClock 直接拉起，补一把屏幕唤醒锁确保物理屏幕点亮
                 acquirePhysicalScreenWakeLock()
             }
         }
@@ -262,7 +287,10 @@ class WakeForegroundService : Service() {
                     }
                 }
 
-                if (!isDemoSession) {
+                // 仅在手电筒模式，或屏幕日出界面已经成功亮起显示后，才更新静默进度通知，避免覆盖首条 FullScreenIntent
+                if (!isDemoSession &&
+                    (config.lightSourceMode == LightSourceMode.TORCH_FLASH || WakeAlarmActivity.isCurrentlyVisible)
+                ) {
                     val minLeft = remainingSec / 60
                     val secLeft = remainingSec % 60
                     val timeStr = if (minLeft > 0) "${minLeft}分${secLeft}秒" else "${secLeft}秒"
@@ -340,20 +368,17 @@ class WakeForegroundService : Service() {
         }
     }
 
-    /**
-     * 严格遵循 AOSP NotificationInterruptStateProviderImpl 时序：
-     * 1. 先 cancel 再 notify 独立 ID (7002) 的 FullScreenIntent —— 此时【屏幕仍处于息屏 non-interactive 状态】，
-     *    SystemUI 才会执行 FullScreenIntent 拉起 Activity，而不会降级成锁屏横幅！
-     * 2. 尝试直接 startActivity（当拥有 SYSTEM_ALERT_WINDOW 豁免时立即生效）。
-     * 3. 延迟 600ms 后再申请 ACQUIRE_CAUSES_WAKEUP 物理点亮屏幕并检查是否需要挂载悬浮窗兜底层。
-     */
-    private fun wakeScreenAndLaunchActivity(title: String, body: String) {
-        val wakeIntent = Intent(this, WakeAlarmActivity::class.java).apply {
+    private fun createWakeActivityIntent(): Intent {
+        return Intent(this, WakeAlarmActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_NO_USER_ACTION
         }
+    }
+
+    private fun buildFullScreenWakeNotification(title: String, body: String): Notification {
+        val wakeIntent = createWakeActivityIntent()
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val fullScreenPending = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             runCatching {
@@ -379,7 +404,7 @@ class WakeForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val fsiNotification = NotificationCompat.Builder(this, DawnWakeApp.CHANNEL_ALARM_FULLSCREEN)
+        return NotificationCompat.Builder(this, DawnWakeApp.CHANNEL_ALARM_FULLSCREEN)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
             .setContentTitle(title)
             .setContentText(body)
@@ -392,26 +417,23 @@ class WakeForegroundService : Service() {
             .setFullScreenIntent(fullScreenPending, true)
             .addAction(0, "关闭微光", dismissPending)
             .build()
+    }
 
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        // 先取消旧通知确保本次作为全新中断触发 FullScreenIntent（且此时尚未调用 ACQUIRE_CAUSES_WAKEUP）
-        manager.cancel(NOTIFICATION_ID_FULLSCREEN)
-        manager.notify(NOTIFICATION_ID_FULLSCREEN, fsiNotification)
-
-        // 350ms 后使用 FULL_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP 强制点亮物理 OLED 屏幕并拉起 Activity
+    private fun scheduleWakeHandoffFallback(title: String, body: String) {
+        val wakeIntent = createWakeActivityIntent()
         serviceScope.launch {
             delay(350L)
             acquirePhysicalScreenWakeLock()
             if (!WakeAlarmActivity.isCurrentlyVisible) {
                 runCatching { startActivity(wakeIntent) }
             }
-            // 750ms 后若 Activity 仍被后台拦截且已开悬浮窗权限，立即挂载全屏日出覆盖层
             delay(400L)
             ensureScreenAwakeFallback()
-            // 1600ms 二次检测：若屏幕仍未点亮，再次脉冲 FULL_WAKE_LOCK 并重发非静默 FullScreenIntent
             delay(850L)
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             if (!pm.isInteractive && _runtimeState.value.phase != WakePhase.IDLE) {
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val fsiNotification = buildFullScreenWakeNotification(title, body)
                 manager.cancel(NOTIFICATION_ID_FULLSCREEN)
                 manager.notify(NOTIFICATION_ID_FULLSCREEN, fsiNotification)
                 delay(200L)
@@ -421,6 +443,14 @@ class WakeForegroundService : Service() {
                 }
             }
         }
+    }
+
+    private fun wakeScreenAndLaunchActivity(title: String, body: String) {
+        val fsiNotification = buildFullScreenWakeNotification(title, body)
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(NOTIFICATION_ID_FULLSCREEN)
+        manager.notify(NOTIFICATION_ID_FULLSCREEN, fsiNotification)
+        scheduleWakeHandoffFallback(title, body)
     }
 
     private fun ensureScreenAwakeFallback() {

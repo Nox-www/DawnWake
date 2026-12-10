@@ -217,7 +217,7 @@ fun SkyspaceMainScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "GLIMMER v2.0.1",
+                        text = "GLIMMER v2.0.2",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.textSecondary,
                         modifier = Modifier.padding(bottom = 3.dp)

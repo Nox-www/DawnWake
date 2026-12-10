@@ -113,24 +113,24 @@ class BackgroundScreenOffWakeTest {
             WakeForegroundService.runtimeState.value.phase
         )
 
-        // 等待 DataStore IO 协程完成并派发独立 FullScreenIntent (ID=7002)
+        // 验证 2：v2.0.2 首条前台通知（ID=7001）自身在 0ms 即直接携带 FullScreenIntent，避免普通通知先点亮锁屏导致 FSI 降级
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        var fsiNotif = shadowOf(nm).getNotification(7002)
-        val deadline = System.currentTimeMillis() + 10_000L
-        while (fsiNotif == null && System.currentTimeMillis() < deadline) {
-            Thread.sleep(25)
-            shadowOf(Looper.getMainLooper()).idle()
-            fsiNotif = shadowOf(nm).getNotification(7002)
-        }
+        val fsiNotif = shadowOf(serviceController.get()).lastForegroundNotification
+            ?: shadowOf(nm).getNotification(7001)
+            ?: shadowOf(nm).getNotification(7002)
 
-        assertNotNull("Dedicated FullScreenIntent notification (7002) must be posted", fsiNotif)
-        assertNotNull("Notification 7002 must carry a valid fullScreenIntent", fsiNotif!!.fullScreenIntent)
+        assertNotNull("Foreground notification must be posted immediately on start", fsiNotif)
+        assertNotNull("First foreground notification must directly carry fullScreenIntent", fsiNotif!!.fullScreenIntent)
         val fsiChannel = nm.getNotificationChannel(DawnWakeApp.CHANNEL_ALARM_FULLSCREEN)
         assertNotNull("v3 FullScreenIntent channel must exist", fsiChannel)
         assertNotNull("v3 FullScreenIntent channel must attach 0dB silent WAV sound URI so ColorOS wakes screen", fsiChannel!!.sound)
 
-        // 推进 700ms，验证物理屏幕唤醒锁已跟进获取
-        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(700))
+        // 等待 DataStore IO 协程启动唤醒接力并推进 700ms，验证物理屏幕唤醒锁已获取
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (ShadowPowerManager.getLatestWakeLock() == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+        }
         val latestWakeLock = ShadowPowerManager.getLatestWakeLock()
         assertNotNull("Physical screen handoff WakeLock must be acquired", latestWakeLock)
 
