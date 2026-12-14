@@ -197,7 +197,9 @@ class SunriseOverlayController(
                 bottomCol.visibility = if (bottomCol.visibility == View.VISIBLE) View.INVISIBLE else View.VISIBLE
             }
 
-            val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            // 保留触控按钮，让系统把窗口焦点交给真正的日出页。
+            val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_FULLSCREEN or
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
                 WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or

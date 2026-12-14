@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import com.dawnwake.app.DawnWakeApp
 import com.dawnwake.app.service.WakeGuardAccessibilityService
 
 data class GuardCheckItem(
@@ -59,6 +60,9 @@ object PermissionGuardHelper {
             Manifest.permission.POST_NOTIFICATIONS
         ) == PackageManager.PERMISSION_GRANTED
 
+        val importance = notificationManager.getNotificationChannel(DawnWakeApp.CHANNEL_ALARM_FULLSCREEN)
+            ?.importance ?: NotificationManager.IMPORTANCE_NONE
+        val channelOk = importance >= NotificationManager.IMPORTANCE_HIGH
         val fullScreenOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             notificationManager.canUseFullScreenIntent()
         } else true
@@ -104,6 +108,14 @@ object PermissionGuardHelper {
                 isGranted = overlayOk,
                 isRequired = true,
                 actionLabel = "去开启"
+            ),
+            GuardCheckItem(
+                id = "alarm_channel",
+                title = "闹钟通知通道",
+                subtitle = if (channelOk) "已允许高优先级通知" else "请允许闹钟通知并开启横幅，优先级过低可能只显示卡片",
+                isGranted = channelOk,
+                isRequired = true,
+                actionLabel = "去设置"
             ),
             GuardCheckItem(
                 id = "fullscreen_intent",
@@ -175,6 +187,15 @@ object PermissionGuardHelper {
         if (!startSafely(context, intent)) {
             openAppDetails(context)
         }
+    }
+
+    fun openAlarmChannelSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            putExtra(Settings.EXTRA_CHANNEL_ID, DawnWakeApp.CHANNEL_ALARM_FULLSCREEN)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        if (!startSafely(context, intent)) openAppDetails(context)
     }
 
     fun openFullScreenIntentSettings(context: Context) {

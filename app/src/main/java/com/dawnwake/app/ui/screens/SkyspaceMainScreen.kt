@@ -6,6 +6,17 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import com.dawnwake.app.scheduler.AlarmScheduler
+import java.time.ZonedDateTime
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,7 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
@@ -90,7 +101,7 @@ import kotlin.math.roundToInt
  * - 黑夜模式：深蓝夜空基底（#070D1C），恒定不闪烁；
  * - 白天模式：晨雾浅暖白基底，深浅切换时自动平滑色彩过渡；
  * - 主屏：原地直调 86sp 巨型时间 + 15 秒屏幕日出实测；
- * - 底部三枚雕塑按键：左「音律节律」（已合并） · 中「启/停光环主开关」 · 右「次日守护」（带实时检测）。
+ * - 底部三枚雕塑按键：左「唤醒设置」（已合并） · 中「启/停光环主开关」 · 右「次日守护」（带实时检测）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -120,6 +131,16 @@ fun SkyspaceMainScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showGuardSheet by remember { mutableStateOf(false) }
     var showUnlockConfirm by remember { mutableStateOf(false) }
+
+    var now by remember { mutableStateOf(ZonedDateTime.now()) }
+    LaunchedEffect(config.hour, config.minute, config.enabled) {
+        while (true) {
+            now = ZonedDateTime.now()
+            delay(60_000L - System.currentTimeMillis() % 60_000L)
+        }
+    }
+    val repeatLabel = AlarmScheduler.formatRepeatDays(config.repeatDays)
+    val pendingChecks = guardSnapshot.requiredCount - guardSnapshot.requiredGrantedCount
 
     fun shiftMinutes(delta: Int) {
         var total = (config.hour * 60 + config.minute + delta) % (24 * 60)
@@ -217,7 +238,7 @@ fun SkyspaceMainScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "GLIMMER v2.0.2",
+                        text = "GLIMMER",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.textSecondary,
                         modifier = Modifier.padding(bottom = 3.dp)
@@ -231,7 +252,7 @@ fun SkyspaceMainScreen(
                     // 日/夜色彩自然过渡切换按钮
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(palette.surfaceElevated)
                             .border(0.8.dp, palette.separator, CircleShape)
@@ -263,7 +284,7 @@ fun SkyspaceMainScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (config.enabled) "ARMED" else "STANDBY",
+                            text = if (config.enabled) "已开启" else "已关闭",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (config.enabled) palette.textPrimary else palette.textSecondary
                         )
@@ -275,69 +296,89 @@ fun SkyspaceMainScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = if (config.enabled) {
-                        "SUNRISE ${config.lightStartFormatted()} · 1600K → 5600K"
-                    } else {
-                        "STANDBY · 点击数字原地调节"
+                    text = when (runtimeState.phase) {
+                        WakePhase.LIGHT_RAMPING -> "正在渐亮 · ${(runtimeState.progress * 100).toInt()}%"
+                        WakePhase.ALARM_RINGING -> "已到唤醒时间"
+                        WakePhase.IDLE -> AlarmScheduler.planLabel(config, now)
                     },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.labelMedium,
                     color = if (config.enabled) palette.dawnAmber else palette.textSecondary
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // 巨型 86sp 等宽数字（点击「时」或「分」原地微调，零丑陋弹窗）
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(if (editingUnit == "hour") palette.dawnAmberSoft else Color.Transparent)
-                            .border(
-                                width = 1.dp,
-                                color = if (editingUnit == "hour") palette.dawnAmber else Color.Transparent,
-                                shape = RoundedCornerShape(18.dp)
-                            )
-                            .clickable { editingUnit = if (editingUnit == "hour") "none" else "hour" }
-                            .padding(horizontal = 10.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "%02d".format(config.hour),
-                            style = MaterialTheme.typography.displayLarge,
-                            color = if (config.enabled) palette.textPrimary else palette.textSecondary
-                        )
-                    }
-
-                    Text(
-                        text = ":",
-                        style = MaterialTheme.typography.displayLarge,
-                        color = if (config.enabled) palette.dawnAmber else palette.textSecondary
+                BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    val digits = (maxWidth.value - 52f).coerceIn(130f, 300f) / 3.5f
+                    val clockStyle = MaterialTheme.typography.displayLarge.copy(
+                        fontSize = (digits / LocalDensity.current.fontScale).sp,
+                        lineHeight = ((digits + 8f) / LocalDensity.current.fontScale).sp
                     )
-
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(if (editingUnit == "minute") palette.dawnAmberSoft else Color.Transparent)
-                            .border(
-                                width = 1.dp,
-                                color = if (editingUnit == "minute") palette.dawnAmber else Color.Transparent,
-                                shape = RoundedCornerShape(18.dp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (editingUnit == "hour") palette.dawnAmberSoft else Color.Transparent)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (editingUnit == "hour") palette.dawnAmber else Color.Transparent,
+                                    shape = RoundedCornerShape(18.dp)
+                                )
+                                .clickable { editingUnit = if (editingUnit == "hour") "none" else "hour" }
+                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "%02d".format(config.hour),
+                                style = clockStyle,
+                                    maxLines = 1,
+                                color = if (config.enabled) palette.textPrimary else palette.textSecondary
                             )
-                            .clickable { editingUnit = if (editingUnit == "minute") "none" else "minute" }
-                            .padding(horizontal = 10.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "%02d".format(config.minute),
-                            style = MaterialTheme.typography.displayLarge,
-                            color = if (config.enabled) palette.textPrimary else palette.textSecondary
-                        )
-                    }
-                }
+                        }
 
+                        Text(
+                            text = ":",
+                            style = clockStyle,
+                                maxLines = 1,
+                            color = if (config.enabled) palette.dawnAmber else palette.textSecondary
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (editingUnit == "minute") palette.dawnAmberSoft else Color.Transparent)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (editingUnit == "minute") palette.dawnAmber else Color.Transparent,
+                                    shape = RoundedCornerShape(18.dp)
+                                )
+                                .clickable { editingUnit = if (editingUnit == "minute") "none" else "minute" }
+                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "%02d".format(config.minute),
+                                style = clockStyle,
+                                    maxLines = 1,
+                                color = if (config.enabled) palette.textPrimary else palette.textSecondary
+                            )
+                        }
+                    }
+
+                }
+                Text(
+                    text = "$repeatLabel · ${if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) "屏幕日出" else "手电筒"} · 提前 ${config.lightDurationMinutes} 分钟",
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    color = palette.textSecondary,
+                    modifier = Modifier.clickable { showSettingsSheet = true }.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // 原地步进条
@@ -385,15 +426,17 @@ fun SkyspaceMainScreen(
                         }
                     }
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("-15m" to -15, "-5m" to -5, "+5m" to 5, "+15m" to 15).forEach { (label, delta) ->
+                    Row(modifier = Modifier.widthIn(max = 380.dp).fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("−15分" to -15, "−5分" to -5, "+5分" to 5, "+15分" to 15).forEach { (label, delta) ->
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(palette.surfaceElevated)
                                     .border(0.8.dp, palette.separator, RoundedCornerShape(16.dp))
                                     .clickable { shiftMinutes(delta) }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(label, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
                             }
@@ -428,42 +471,51 @@ fun SkyspaceMainScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
-                                "15 秒全屏实测屏幕日出"
+                                "预览屏幕日出 · 15 秒"
                             } else {
-                                "15 秒实测手电筒日出"
+                                "预览手电筒 · 15 秒"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.textPrimary
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Icon(Icons.Rounded.ArrowForward, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
                     }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // 一行极简摘要
-                val soundName = if (config.soundPreset == AlarmSoundPreset.CUSTOM_MP3) {
-                    config.customAudioName ?: "自定义 MP3"
-                } else {
-                    config.soundPreset.title
+                val sound = when {
+                    !config.headphoneAudioEnabled -> "铃声已关"
+                    !headphoneStatus.isConnected -> "未接耳机，响铃时静音"
+                    config.soundPreset == AlarmSoundPreset.CUSTOM_MP3 -> config.customAudioName ?: "自定义铃声"
+                    else -> config.soundPreset.title
                 }
                 Text(
-                    text = "$soundName · 振幅 ${config.vibrationAmplitude}${if (config.vibrationChildLock) "(锁)" else ""} · ${if (headphoneStatus.isConnected) "耳机已连" else "未连耳机静音"}",
+                    text = "$sound · ${if (config.microVibrationEnabled) "振动 ${config.vibrationAmplitude}" else "振动已关"}",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
+                    color = palette.textSecondary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 20.dp)
                 )
+                if (pendingChecks > 0) {
+                    TextButton(onClick = { onRefreshGuard(); showGuardSheet = true }) {
+                        Text("还有 $pendingChecks 项唤醒设置待检查", color = palette.cautionCoral)
+                    }
+                }
             }
 
-            // 底部三枚雕塑感仪器按键：左「音律节律（已合并）」 · 中「巨型主开关」 · 右「次日守护（带实时检测红/绿点）」
+            // 底部三枚雕塑感仪器按键：左「唤醒设置（已合并）」 · 中「巨型主开关」 · 右「次日守护（带实时检测红/绿点）」
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 34.dp, vertical = 22.dp),
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 左下角：音律节律（合并）
+                // 左下角：唤醒设置（合并）
                 Column(
                     modifier = Modifier
                         .size(66.dp)
@@ -474,9 +526,9 @@ fun SkyspaceMainScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Icon(Icons.Rounded.Tune, contentDescription = "音律与节律", tint = palette.textPrimary, modifier = Modifier.size(21.dp))
+                    Icon(Icons.Rounded.Tune, contentDescription = "唤醒设置", tint = palette.textPrimary, modifier = Modifier.size(21.dp))
                     Spacer(modifier = Modifier.height(3.dp))
-                    Text("音律节律", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                    Text("唤醒设置", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
                 }
 
                 // 中央：巨型光环启停开关
@@ -551,7 +603,7 @@ fun SkyspaceMainScreen(
         }
     }
 
-    // 合并后的「音律与节律」抽屉
+    // 合并后的「唤醒设置」抽屉
     if (showSettingsSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -570,22 +622,10 @@ fun SkyspaceMainScreen(
                     .padding(bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text("音律与节律", style = MaterialTheme.typography.headlineMedium, color = palette.textPrimary)
+                Text("唤醒设置", style = MaterialTheme.typography.headlineMedium, color = palette.textPrimary)
 
-                // 1. 光源模式（默认屏幕日出，可选手电筒）
-                SectionLabel("光源模式")
-                LightSourceMode.entries.forEach { mode ->
-                    val selected = config.lightSourceMode == mode
-                    OptionCard(
-                        title = mode.title,
-                        subtitle = mode.subtitle,
-                        selected = selected,
-                        onClick = { onUpdateConfig(config.copy(lightSourceMode = mode)) }
-                    )
-                }
-
-                // 2. 重复星期与提前起亮窗口
-                SectionLabel("重复周期 · 提前 ${config.lightDurationMinutes} 分钟起亮")
+                // 重复日期和起亮时间
+                SectionLabel("重复 · $repeatLabel")
                 val dayLabels = listOf(1 to "一", 2 to "二", 3 to "三", 4 to "四", 5 to "五", 6 to "六", 7 to "日")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -609,6 +649,7 @@ fun SkyspaceMainScreen(
                     }
                 }
 
+                SectionLabel("提前 ${config.lightDurationMinutes} 分钟起亮")
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(15, 20, 30, 45).forEach { mins ->
                         val active = config.lightDurationMinutes == mins
@@ -625,6 +666,18 @@ fun SkyspaceMainScreen(
                             Text("${mins}分", style = MaterialTheme.typography.bodyLarge, color = if (active) palette.dawnAmber else palette.textPrimary)
                         }
                     }
+                }
+
+                // 光源模式（默认屏幕日出，可选手电筒）
+                SectionLabel("光源模式")
+                LightSourceMode.entries.forEach { mode ->
+                    val selected = config.lightSourceMode == mode
+                    OptionCard(
+                        title = mode.title,
+                        subtitle = mode.subtitle,
+                        selected = selected,
+                        onClick = { onUpdateConfig(config.copy(lightSourceMode = mode)) }
+                    )
                 }
 
                 // 3. 生物钟调光曲线
@@ -721,13 +774,19 @@ fun SkyspaceMainScreen(
 
                 HorizontalDivider(color = palette.separator)
 
-                // 5. 震动频率 + 10~255 振幅滑块 + 儿童锁 + 床头试震
+                var amplitude by remember(config.vibrationAmplitude) { mutableStateOf(config.vibrationAmplitude.toFloat()) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("唤醒振动", modifier = Modifier.weight(1f), color = palette.textPrimary)
+                    Switch(checked = config.microVibrationEnabled, onCheckedChange = {
+                        onUpdateConfig(config.copy(microVibrationEnabled = it))
+                    })
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SectionLabel("震动幅度 ${config.vibrationAmplitude}/255（${config.vibrationAmplitude * 100 / 255}%）")
+                    SectionLabel("振幅 ${amplitude.roundToInt()} / 255")
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
@@ -758,13 +817,12 @@ fun SkyspaceMainScreen(
                 }
 
                 Slider(
-                    value = config.vibrationAmplitude.toFloat(),
-                    onValueChange = {
-                        if (!config.vibrationChildLock) {
-                            onUpdateConfig(config.copy(vibrationAmplitude = it.roundToInt()))
-                        }
+                    value = amplitude,
+                    onValueChange = { amplitude = it },
+                    onValueChangeFinished = {
+                        if (!config.vibrationChildLock) onUpdateConfig(config.copy(vibrationAmplitude = amplitude.roundToInt()))
                     },
-                    enabled = !config.vibrationChildLock,
+                    enabled = !config.vibrationChildLock && config.microVibrationEnabled,
                     valueRange = MicroVibrationEngine.MIN_AMPLITUDE.toFloat()..MicroVibrationEngine.MAX_AMPLITUDE.toFloat(),
                     colors = SliderDefaults.colors(
                         thumbColor = palette.dawnAmber,
@@ -831,52 +889,54 @@ fun SkyspaceMainScreen(
                 }
 
                 // 逐项实时检测结果
-                guardSnapshot.items.forEach { item ->
+                guardSnapshot.items.sortedBy { if (!it.isRequired) 2 else if (it.isGranted) 1 else 0 }.forEach { item ->
                     GuardCheckRow(item = item, onClick = { onGuardActionClick(item.id) })
                 }
 
                 HorizontalDivider(color = palette.separator)
 
-                // OPPO ColorOS 17 / Android 17 专属防杀与后台息屏点亮必开项
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.surfaceTertiary)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Button(
+                    onClick = {
+                        showGuardSheet = false
+                        onSchedule10SecLockscreenTest()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.dawnAmber)
                 ) {
-                    Text("ColorOS 17 后台息屏点亮必开四步", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                    Text(
-                        text = "1. 后台弹出与锁屏亮屏（最关键）：点击下方「应用详情/权限」→ 权限管理 → 开启「后台弹出界面」与「锁屏显示」；并在「通知管理」开启允许锁屏通知与亮屏\n" +
-                            "2. 允许自启动：打开「允许自启动」与「关联启动」\n" +
-                            "3. 耗电管理：开启「允许完全后台行为」\n" +
-                            "4. 多任务加锁：最近任务右上角「⋮」→「锁定」",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.textSecondary
-                    )
-                    Button(
-                        onClick = {
-                            showGuardSheet = false
-                            onSchedule10SecLockscreenTest()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.dawnAmber)
+                    Text("10 秒熄屏测试 · 点击后请立即锁屏")
+                }
+
+                if (guardSnapshot.isColorOsFamily) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.surfaceTertiary)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("切后台 + 息屏 10 秒点亮实测（点完即自动退后台，请立刻息屏）")
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = onOpenAppDetails,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("应用详情/权限", color = palette.textPrimary)
-                        }
-                        OutlinedButton(
-                            onClick = onOpenColorOsAutoStart,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("自启动管理", color = palette.textPrimary)
+                        Text("ColorOS 锁屏检查", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                        Text(
+                            text = "1. 后台弹出与锁屏亮屏（最关键）：点击下方「应用详情/权限」→ 权限管理 → 开启「后台弹出界面」与「锁屏显示」；并在「通知管理」开启允许锁屏通知与亮屏\n" +
+                                "2. 允许自启动：打开「允许自启动」与「关联启动」\n" +
+                                "3. 耗电管理：开启「允许完全后台行为」\n" +
+                                "4. 多任务加锁：最近任务右上角「⋮」→「锁定」",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textSecondary
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = onOpenAppDetails,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("应用详情/权限", color = palette.textPrimary)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenColorOsAutoStart,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("自启动管理", color = palette.textPrimary)
+                            }
                         }
                     }
                 }

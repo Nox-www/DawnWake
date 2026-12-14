@@ -12,8 +12,8 @@ android {
         applicationId = "com.dawnwake.app"
         minSdk = 33
         targetSdk = 35
-        versionCode = 202
-        versionName = "2.0.2"
+        versionCode = 210
+        versionName = "2.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -21,21 +21,10 @@ android {
         }
     }
 
-    signingConfigs {
-        getByName("debug") {
-            storeFile = file("glimmer-signing.p12")
-            storeType = "PKCS12"
-            storePassword = "glimmer_dawnwake_2026"
-            keyAlias = "glimmer"
-            keyPassword = "glimmer_dawnwake_2026"
-        }
-    }
-
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -43,7 +32,6 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
-            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -57,6 +45,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
 

@@ -21,14 +21,7 @@ data class ScheduledTimes(
     val targetAlarmMillis: Long
 )
 
-/**
- * 精准闹钟调度器（v2.0.0 双通道锁屏直拉架构）
- *
- * 针对 Android 14~17 / ColorOS 17 后台息屏拦截：
- * 1. 屏幕日出模式下，AlarmManager.setAlarmClock 的主 PendingIntent 直接采用系统特权级
- *    PendingIntent.getActivity -> WakeAlarmActivity（由 system_server 直接点亮锁屏拉起界面，天然豁免后台限制）。
- * 2. 同时在 +1.2 秒注册 setExactAndAllowWhileIdle 广播兜底启动 WakeForegroundService（幂等去重 + 悬浮窗兜底）。
- */
+/** 主闹钟通过广播启动服务，屏幕模式另有一次延迟的页面启动。 */
 class AlarmScheduler(private val context: Context) {
 
     private val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -71,16 +64,13 @@ class AlarmScheduler(private val context: Context) {
         )
 
         try {
-            // ColorOS 15~17 关键修复：setAlarmClock 主通道必须绑定 BroadcastReceiver！
-            // 因为 ColorOS 会拦截/延迟后台直接拉起的 Activity PendingIntent 直到手动亮屏，
-            // 而 setAlarmClock 广播在息屏后台 100% 准时解冻并投递，再由前台服务同步触发
-            // 非静默 FullScreenIntent + FULL_WAKE_LOCK 物理亮屏 + 悬浮窗兜底！
             alarmManager.setAlarmClock(
                 AlarmManager.AlarmClockInfo(times.lightStartMillis, showIntent),
                 lightReceiverPending
             )
 
-            if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
+            if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE &&
+                times.lightStartMillis + 1_200L < times.targetAlarmMillis) {
                 // +1.2 秒直拉锁屏 Activity 双保险（AOSP 与允许后台弹出的设备可额外直拉）
                 val directActivityPending = createWakeActivityPendingIntent(
                     requestCode = REQ_DIRECT_WAKE_ACTIVITY + config.id,
@@ -92,9 +82,11 @@ class AlarmScheduler(private val context: Context) {
             }
 
             // 正点峰值兜底触发
-            scheduleExactWakeup(times.targetAlarmMillis, backupPending)
+            if (times.lightStartMillis < times.targetAlarmMillis) {
+                scheduleExactWakeup(times.targetAlarmMillis, backupPending)
+            }
 
-            Log.i(TAG, "v2.0.1 Scheduled lightStart=${times.lightStartMillis}, targetAlarm=${times.targetAlarmMillis}")
+            Log.i(TAG, "Scheduled lightStart=${times.lightStartMillis}, targetAlarm=${times.targetAlarmMillis}")
         } catch (e: SecurityException) {
             Log.e(TAG, "Exact alarm permission denied", e)
             return null
@@ -103,9 +95,7 @@ class AlarmScheduler(private val context: Context) {
         return times
     }
 
-    /**
-     * 10 秒后台 + 息屏点亮真机自测（与真实早间闹钟采用 100% 相同的 setAlarmClock 直拉 + 服务兜底链路）
-     */
+    /** 熄屏自测复用正式闹钟的广播和延迟页面启动。 */
     fun scheduleLockscreenWakeTest(delaySeconds: Int = 10): Boolean {
         val triggerAt = System.currentTimeMillis() + delaySeconds * 1000L
         val targetAt = triggerAt + 15_000L
@@ -144,6 +134,17 @@ class AlarmScheduler(private val context: Context) {
             Log.e(TAG, "Exact alarm permission denied for lockscreen test", e)
             false
         }
+    }
+
+    fun cancelDelayedLaunch(isDemo: Boolean, alarmId: Int = 1) {
+        val request = if (isDemo) REQ_LOCKSCREEN_TEST_ACTIVITY else REQ_DIRECT_WAKE_ACTIVITY + alarmId
+        val intent = Intent(context, WakeAlarmActivity::class.java).apply {
+            action = WakeAlarmActivity.ACTION_ALARM_CLOCK_DIRECT_LAUNCH
+        }
+        val pending = PendingIntent.getActivity(
+            context, request, intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        ) ?: return
+        alarmManager.cancel(pending)
     }
 
     fun cancel(alarmId: Int = 1) {
@@ -248,7 +249,7 @@ class AlarmScheduler(private val context: Context) {
 
             for (dayOffset in 0..7) {
                 val candidateTarget = baseToday.plusDays(dayOffset.toLong())
-                if (!candidateTarget.isAfter(now.plusSeconds(10))) continue
+                if (!candidateTarget.isAfter(now)) continue
 
                 val isoDay = candidateTarget.dayOfWeek.value
                 if (config.repeatDays.isNotEmpty() && isoDay !in config.repeatDays) {
@@ -257,7 +258,7 @@ class AlarmScheduler(private val context: Context) {
 
                 val idealLightStart = candidateTarget.minus(config.lightDurationMinutes.toLong(), ChronoUnit.MINUTES)
                 val actualLightStart = if (idealLightStart.isBefore(now.plusSeconds(3))) {
-                    now.plusSeconds(3)
+                    minOf(now.plusSeconds(3), candidateTarget)
                 } else {
                     idealLightStart
                 }
@@ -268,6 +269,29 @@ class AlarmScheduler(private val context: Context) {
                 )
             }
             return null
+        }
+
+        fun needsReschedule(before: WakeAlarmConfig, after: WakeAlarmConfig): Boolean =
+            before.enabled != after.enabled || (after.enabled && (
+                before.hour != after.hour || before.minute != after.minute ||
+                    before.repeatDays != after.repeatDays || before.lightDurationMinutes != after.lightDurationMinutes ||
+                    before.lightSourceMode != after.lightSourceMode))
+
+        fun planLabel(config: WakeAlarmConfig, now: ZonedDateTime): String {
+            if (!config.enabled) return "闹钟已关闭 · 点击下方开关启用"
+            val times = computeNextTriggerTimes(config, now) ?: return "请检查重复日期"
+            fun stamp(millis: Long): String {
+                val time = java.time.Instant.ofEpochMilli(millis).atZone(now.zone)
+                val day = when (time.toLocalDate()) {
+                    now.toLocalDate() -> "今天"
+                    now.toLocalDate().plusDays(1) -> "明天"
+                    else -> "周${"一二三四五六日"[time.dayOfWeek.value - 1]}"
+                }
+                return "$day %02d:%02d".format(time.hour, time.minute)
+            }
+            val light = if (times.lightStartMillis == times.targetAlarmMillis) "直接唤醒"
+                else "${stamp(times.lightStartMillis)} 起亮"
+            return "${stamp(times.targetAlarmMillis)} 响铃 · $light"
         }
 
         fun formatRepeatDays(repeatDays: Set<Int>): String {

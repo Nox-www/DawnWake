@@ -80,6 +80,101 @@ class BackgroundScreenOffWakeTest {
     }
 
     @Test
+    fun lockscreenCard_activityStartedWithoutFocus_isNotVisible() {
+        val controller = Robolectric.buildActivity(WakeAlarmActivity::class.java)
+            .create().start().resume()
+        val activity = controller.get()
+        try {
+            assertTrue("onStart alone must not suppress fullscreen recovery", !WakeAlarmActivity.isCurrentlyVisible)
+            activity.onWindowFocusChanged(true)
+            assertTrue(WakeAlarmActivity.isCurrentlyVisible)
+            activity.onWindowFocusChanged(false)
+            assertTrue(!WakeAlarmActivity.isCurrentlyVisible)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun interactiveLockscreenWithoutFocus_keepsRecoveryUntilDismiss() {
+        checkRecoveryWithoutFocus(overlays = false)
+    }
+
+    @Test
+    fun attachedOverlayDoesNotProveLockscreenHandoff() {
+        checkRecoveryWithoutFocus(overlays = true)
+    }
+
+    private fun checkRecoveryWithoutFocus(overlays: Boolean) {
+        ShadowSettings.setCanDrawOverlays(overlays)
+        val pm = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        shadowOf(pm).setIsInteractive(true)
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val start = Intent(app, WakeForegroundService::class.java).apply {
+            action = WakeForegroundService.ACTION_START_DEMO
+        }
+        val controller = Robolectric.buildService(WakeForegroundService::class.java, start).create()
+        try {
+            val service = controller.get()
+            service.onStartCommand(start, 0, 1)
+            val main = shadowOf(Looper.getMainLooper())
+            main.idleFor(java.time.Duration.ofSeconds(2))
+            assertNotNull("Screen on with no focused alarm must retry", shadowOf(nm).getNotification(7002)?.fullScreenIntent)
+            service.onStartCommand(Intent(start).setAction(WakeForegroundService.ACTION_DISMISS), 0, 2)
+            main.idleFor(java.time.Duration.ofSeconds(3))
+            assertEquals(WakePhase.IDLE, WakeForegroundService.runtimeState.value.phase)
+            assertEquals(null, shadowOf(nm).getNotification(7002))
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun lowImportanceChannel_isReportedByGuard() {
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = nm.getNotificationChannel(DawnWakeApp.CHANNEL_ALARM_FULLSCREEN)
+        channel.importance = NotificationManager.IMPORTANCE_LOW
+        nm.createNotificationChannel(channel)
+        assertEquals(NotificationManager.IMPORTANCE_LOW, nm.getNotificationChannel(channel.id).importance)
+        val guard = com.dawnwake.app.system.PermissionGuardHelper.inspect(app)
+        assertTrue(guard.items.any { it.id == "alarm_channel" && it.isRequired && !it.isGranted })
+    }
+
+    @Test
+    fun fallbackOverlay_doesNotTakeFocusFromAlarmWindow() {
+        ShadowSettings.setCanDrawOverlays(true)
+        val overlay = com.dawnwake.app.ui.wake.SunriseOverlayController(app, {}, {})
+        try {
+            overlay.showOrUpdate(com.dawnwake.app.data.WakeRuntimeState(phase = WakePhase.LIGHT_RAMPING))
+            assertTrue(overlay.isShowing)
+            val params = org.robolectric.util.ReflectionHelpers.getField<WindowManager.LayoutParams>(overlay, "layoutParams")
+            assertTrue("Overlay must leave focus to alarm", params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0)
+        } finally {
+            overlay.hide()
+        }
+    }
+
+    @Test
+    fun dismissBeforeDelayedActivity_cancelsThePendingDemoLaunch() {
+        val manager = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val alarms = shadowOf(manager)
+        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        assertTrue(AlarmScheduler(app).scheduleLockscreenWakeTest(10))
+        val delayedLaunch = alarms.scheduledAlarms.single { it.alarmClockInfo == null }.operation
+        val request = Intent(app, WakeForegroundService::class.java).apply {
+            action = WakeForegroundService.ACTION_START_DEMO
+        }
+        val controller = Robolectric.buildService(WakeForegroundService::class.java, request).create()
+        try {
+            controller.get().onStartCommand(request, 0, 1)
+            controller.get().onStartCommand(Intent(request).setAction(WakeForegroundService.ACTION_DISMISS), 0, 2)
+            assertTrue("Dismiss must cancel delayed activity", alarms.scheduledAlarms.none { it.operation == delayedLaunch })
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
     fun sunrisePaletteMath_startsWithVisible1600kEmberAndEndsAt5600kDaylight() {
         val (_, _, startK) = SunrisePaletteMath.colorsFor(0f)
         val (_, _, peakK) = SunrisePaletteMath.colorsFor(1f)
@@ -117,7 +212,6 @@ class BackgroundScreenOffWakeTest {
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val fsiNotif = shadowOf(serviceController.get()).lastForegroundNotification
             ?: shadowOf(nm).getNotification(7001)
-            ?: shadowOf(nm).getNotification(7002)
 
         assertNotNull("Foreground notification must be posted immediately on start", fsiNotif)
         assertNotNull("First foreground notification must directly carry fullScreenIntent", fsiNotif!!.fullScreenIntent)
@@ -125,21 +219,22 @@ class BackgroundScreenOffWakeTest {
         assertNotNull("v3 FullScreenIntent channel must exist", fsiChannel)
         assertNotNull("v3 FullScreenIntent channel must attach 0dB silent WAV sound URI so ColorOS wakes screen", fsiChannel!!.sound)
 
-        // 等待 DataStore IO 协程启动唤醒接力并推进 700ms，验证物理屏幕唤醒锁已获取
-        val deadline = System.currentTimeMillis() + 10_000L
-        while (ShadowPowerManager.getLatestWakeLock() == null && System.currentTimeMillis() < deadline) {
-            Thread.sleep(25)
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
-        }
-        val latestWakeLock = ShadowPowerManager.getLatestWakeLock()
-        assertNotNull("Physical screen handoff WakeLock must be acquired", latestWakeLock)
+        // API 34 的通知延迟策略没有公开 getter，仅在 Robolectric 中读取平台字段。
+        val behavior = org.robolectric.util.ReflectionHelpers.getField<Int>(fsiNotif, "mFgsDeferBehavior")
+        assertEquals(android.app.Notification.FOREGROUND_SERVICE_IMMEDIATE, behavior)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(800))
+        val screenLock = requireNotNull(ShadowPowerManager.getLatestWakeLock())
+        assertEquals("Glimmer:ScreenWakeHandoff", shadowOf(screenLock).tag)
+        assertTrue(screenLock.isHeld)
 
         // 验证关闭指令能干净重置状态并取消 7002 全屏通知
         val dismissIntent = Intent(app, WakeForegroundService::class.java).apply {
             action = WakeForegroundService.ACTION_DISMISS
         }
         serviceController.get().onStartCommand(dismissIntent, 0, 2)
-        shadowOf(Looper.getMainLooper()).idle()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(3))
+        assertTrue(!screenLock.isHeld)
+        assertEquals(null, shadowOf(nm).getNotification(7002))
         assertEquals(WakePhase.IDLE, WakeForegroundService.runtimeState.value.phase)
         serviceController.destroy()
     }

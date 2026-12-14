@@ -36,6 +36,8 @@ import com.dawnwake.app.system.PermissionGuardHelper
 import com.dawnwake.app.ui.screens.SkyspaceMainScreen
 import com.dawnwake.app.ui.theme.DawnWakeTheme
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class MainActivity : ComponentActivity() {
 
@@ -55,7 +57,7 @@ class MainActivity : ComponentActivity() {
         previewAudioPlayer = HeadphoneOnlyAlarmPlayer(applicationContext, headphoneGuard)
         vibrationEngine = MicroVibrationEngine(applicationContext)
 
-        if (intent?.getBooleanExtra(EXTRA_E2E_LOCKSCREEN_TEST, false) == true) {
+        if (BuildConfig.DEBUG && intent?.getBooleanExtra(EXTRA_E2E_LOCKSCREEN_TEST, false) == true) {
             alarmScheduler.scheduleLockscreenWakeTest(delaySeconds = 8)
         }
 
@@ -66,7 +68,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_E2E_LOCKSCREEN_TEST, false)) {
+        if (BuildConfig.DEBUG && intent.getBooleanExtra(EXTRA_E2E_LOCKSCREEN_TEST, false)) {
             alarmScheduler.scheduleLockscreenWakeTest(delaySeconds = 8)
         }
     }
@@ -119,13 +121,24 @@ class MainActivity : ComponentActivity() {
             headphoneGuard.refresh()
         }
 
+        val saveLock = remember { Mutex() }
         val saveAndSchedule: (WakeAlarmConfig) -> Unit = { updated ->
             scope.launch {
-                repository.saveAlarmConfig(updated)
-                if (updated.enabled) {
-                    alarmScheduler.schedule(updated)
-                } else {
-                    alarmScheduler.cancel(updated.id)
+                saveLock.withLock {
+                    val previous = repository.getAlarmConfig()
+                    if (updated == previous) return@withLock
+                    val needsSchedule = AlarmScheduler.needsReschedule(previous, updated)
+                    val saved = if (needsSchedule && updated.enabled && alarmScheduler.schedule(updated) == null) {
+                        Toast.makeText(this@MainActivity, "闹钟未开启，请在次日守护中检查精确闹钟权限", Toast.LENGTH_LONG).show()
+                        updated.copy(enabled = false)
+                    } else updated
+                    if (needsSchedule && !saved.enabled) alarmScheduler.cancel(updated.id)
+                    try {
+                        repository.saveAlarmConfig(saved)
+                    } catch (error: java.io.IOException) {
+                        if (needsSchedule) alarmScheduler.schedule(previous)
+                        Toast.makeText(this@MainActivity, "设置保存失败，请检查存储空间后重试", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
@@ -229,7 +242,7 @@ class MainActivity : ComponentActivity() {
                     val ok = alarmScheduler.scheduleLockscreenWakeTest(10)
                     Toast.makeText(
                         this@MainActivity,
-                        if (ok) "已自动切入后台！请立刻按电源键息屏，10 秒后自动亮屏日出" else "请先开启「精确闹钟调度」权限",
+                        if (ok) "请立即按电源键熄屏，10 秒后检查能否进入日出页" else "请先开启「精确闹钟调度」权限",
                         Toast.LENGTH_LONG
                     ).show()
                     if (ok) {
@@ -253,6 +266,7 @@ class MainActivity : ComponentActivity() {
                         "battery_opt" -> PermissionGuardHelper.openIgnoreBatteryOptimization(this@MainActivity)
                         "notifications" -> permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         "overlay" -> PermissionGuardHelper.openOverlaySettings(this@MainActivity)
+                        "alarm_channel" -> PermissionGuardHelper.openAlarmChannelSettings(this@MainActivity)
                         "fullscreen_intent" -> PermissionGuardHelper.openFullScreenIntentSettings(this@MainActivity)
                         "bluetooth" -> permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
                         "accessibility" -> PermissionGuardHelper.openAccessibilitySettings(this@MainActivity)

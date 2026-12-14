@@ -194,10 +194,11 @@ class WakeAlarmActivity : ComponentActivity() {
         handleAlarmClockLaunchIfNeeded(intent)
     }
 
-    override fun onStart() {
-        super.onStart()
-        isCurrentlyVisible = true
-        // 通知前台服务 Activity 已成功占据锁屏前台，无需显示悬浮窗兜底
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // 锁屏卡片可能遮住已启动的窗口，只有获得焦点才能确认交接。
+        isCurrentlyVisible = hasFocus
+        if (!hasFocus || WakeForegroundService.runtimeState.value.phase == WakePhase.IDLE) return
         runCatching {
             startService(
                 Intent(this, WakeForegroundService::class.java).apply {

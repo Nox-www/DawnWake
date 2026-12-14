@@ -1,12 +1,13 @@
-name: Build & Verify Glimmer v2.0.2 APK
+name: Glimmer Android checks and release
 
 on:
   push:
     branches: [ main, master, 'test/**' ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-and-verify:
@@ -37,7 +38,7 @@ jobs:
             fi
           fi
 
-      - name: Build v2.0.2 APK
+      - name: Build emulator APK
         run: gradle assembleDebug
 
       - name: Enable KVM for Real Android Emulator E2E Test
@@ -55,34 +56,31 @@ jobs:
           profile: Nexus 6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: sed -i 's/\r$//' scripts/e2e_emulator_test.sh && bash scripts/e2e_emulator_test.sh
+          script: bash scripts/e2e_emulator_test.sh
 
-      - name: Prepare Release APKs
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: distribution/${{ github.ref_name }}
+          path: dist
+          persist-credentials: false
+      - name: Verify locally signed package and publish a new release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk Glimmer-v2.0.2.apk
-          cp app/build/outputs/apk/debug/app-debug.apk DawnWake-latest.apk
-
-      - name: Upload Verified v2.0.2 APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Glimmer-v2.0.2-verified-apk
-          path: Glimmer-v2.0.2.apk
-
-      - name: Publish v2.0.2 to GitHub Releases (only on main after all E2E tests pass)
-        if: github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v2.0.2
-          name: 微光 Glimmer v2.0.2（锁屏直弹全屏日出修复 · 支持覆盖安装）
-          body: |
-            ### 微光 Glimmer v2.0.2（支持直接覆盖安装 v2.0.1，无需卸载）
-            - **彻底修复锁屏只显示两条通知卡片、不弹出全屏日出的竞态 Bug**：
-              - 此前 `WakeForegroundService` 会在 0ms 先发一条普通前台通知（`微光屏幕日出 · 4%`），触发 ColorOS「锁屏来通知时亮屏」先点亮锁屏，导致 30ms 后发出的 `FullScreenIntent`（`微光 · 屏幕日出已点亮`）被系统判定为「屏幕已亮」而降级成锁屏通知卡片。
-              - 新版改为 **0ms 首条前台通知直接携带 `FullScreenIntent`**，彻底消除双通知竞态，息屏状态下直接一步拉起全屏日出画布！
-            - **固定签名无缝升级**：与 `v2.0.1` 使用同一签名证书，下载后直接覆盖安装即可。
-
-            直接点击下方 **`Glimmer-v2.0.2.apk`**（或 `DawnWake-latest.apk`）即可覆盖更新。
-          files: |
-            Glimmer-v2.0.2.apk
-            DawnWake-latest.apk
-          make_latest: true
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          apk="Glimmer-$TAG.apk"
+          (cd dist && sha256sum --check "../releases/$apk.sha256")
+          gh release create "$TAG" --verify-tag --title "微光 Glimmer $TAG" \
+            --notes-file "releases/$TAG.md" "dist/$apk" "releases/$apk.sha256" --latest

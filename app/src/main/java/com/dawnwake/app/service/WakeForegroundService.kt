@@ -39,18 +39,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
-/**
- * 微光核心前台服务（v2.0.0 三重锁屏点亮架构）
- *
- * 解决 Android 14~17 / ColorOS 17 后台息屏不亮屏的全部四个根因：
- * 1. 同步初始化 _runtimeState 为 LIGHT_RAMPING 再拉起界面，杜绝 Activity 首帧见到 IDLE 自毁；
- * 2. 发送 FullScreenIntent (ID=7002) 前【绝不】提前调用 ACQUIRE_CAUSES_WAKEUP，保证 !pm.isInteractive 为真，
- *    让系统 SystemUI 正确触发全屏拉起而非降级为横幅；650ms 后再申请屏幕唤醒锁物理点亮屏幕；
- * 3. 若后台 Activity 仍被厂商 ROM 拦截且已开悬浮窗权限，自动挂载 SunriseOverlayController 全屏锁屏日出层；
- * 4. 幂等会话去重，支持 setAlarmClock 直拉 Activity 与 +1.2s 广播双通道协同。
- */
+/** 服务同步发布唤醒请求，配置加载与窗口交接可独立取消。 */
 class WakeForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -65,6 +55,7 @@ class WakeForegroundService : Service() {
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var screenWakeLock: PowerManager.WakeLock? = null
     private var rampJob: Job? = null
+    private var handoffJob: Job? = null
     private var isDemoSession: Boolean = false
     private var activeSessionTargetMillis: Long = -1L
 
@@ -89,120 +80,64 @@ class WakeForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START_LIGHT_WAKE -> {
-                val now = System.currentTimeMillis()
-                val startMillis = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_LIGHT_START_MILLIS, now)
-                    .takeIf { it > 0L } ?: now
-                val targetMillis = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_TARGET_ALARM_MILLIS, 0L)
-
-                // 幂等保护：若直拉 Activity 已启动了同一场日出，则仅确保屏幕唤醒，不重置进度
-                if (!isDemoSession &&
-                    rampJob?.isActive == true &&
-                    targetMillis > 0L &&
-                    abs(activeSessionTargetMillis - targetMillis) < 3_000L
-                ) {
-                    if (!WakeAlarmActivity.isCurrentlyVisible) {
-                        ensureScreenAwakeFallback()
-                    }
-                    return START_NOT_STICKY
-                }
-
-                isDemoSession = false
-                // 毫秒级同步标记进入 LIGHT_RAMPING，彻底消除 DataStore 异步读取期间的 IDLE 空窗期
-                _runtimeState.value = _runtimeState.value.copy(phase = WakePhase.LIGHT_RAMPING)
-                // 关键修复（v2.0.2）：首条前台通知直接携带 FullScreenIntent！
-                // 绝不先发普通通知，防止 ColorOS「锁屏来通知时亮屏」先点亮锁屏导致后续 FullScreenIntent 被降级为通知卡片！
-                startAsForeground(
-                    buildFullScreenWakeNotification(
-                        title = "微光 · 屏幕日出已点亮",
-                        body = "1600K 深红 → 5600K 晨白正在渐亮"
-                    )
-                )
-                if (!WakeAlarmActivity.isCurrentlyVisible && Settings.canDrawOverlays(this)) {
-                    runCatching { startActivity(createWakeActivityIntent()) }
-                }
-                acquireCpuWakeLock(timeoutMs = 75 * 60 * 1000L)
-                serviceScope.launch {
-                    val config = repository.getAlarmConfig()
-                    runSunriseRamp(config, startMillis, targetMillis)
-                }
-            }
-
-            ACTION_TRIGGER_ALARM_BACKUP -> {
-                if (_runtimeState.value.phase == WakePhase.ALARM_RINGING) {
-                    if (!WakeAlarmActivity.isCurrentlyVisible) {
-                        wakeScreenAndLaunchActivity("微光 · 到达唤醒时间", "日出已达峰值，点击关闭")
-                    }
-                    return START_NOT_STICKY
-                }
-                isDemoSession = false
-                startAsForeground(
-                    buildFullScreenWakeNotification(
-                        title = "微光 · 到达唤醒时间",
-                        body = "已达日出峰值，点击关闭"
-                    )
-                )
-                if (!WakeAlarmActivity.isCurrentlyVisible && Settings.canDrawOverlays(this)) {
-                    runCatching { startActivity(createWakeActivityIntent()) }
-                }
-                acquireCpuWakeLock(timeoutMs = 20 * 60 * 1000L)
-                serviceScope.launch {
-                    val config = repository.getAlarmConfig()
-                    enterPeakAlarmPhase(config)
-                }
-            }
-
-            ACTION_START_DEMO -> {
-                val now = System.currentTimeMillis()
-                val startMillis = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_LIGHT_START_MILLIS, now)
-                    .takeIf { it > 0L } ?: now
-                val targetMillis = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_TARGET_ALARM_MILLIS, 0L)
-                    .takeIf { it > startMillis } ?: (startMillis + 15_000L)
-
-                if (isDemoSession &&
-                    rampJob?.isActive == true &&
-                    abs(activeSessionTargetMillis - targetMillis) < 3_000L
-                ) {
-                    if (!WakeAlarmActivity.isCurrentlyVisible) {
-                        ensureScreenAwakeFallback()
-                    }
-                    return START_NOT_STICKY
-                }
-
-                isDemoSession = true
-                _runtimeState.value = _runtimeState.value.copy(
-                    phase = WakePhase.LIGHT_RAMPING,
-                    alarmTimeLabel = "15秒演示"
-                )
-                startAsForeground(
-                    buildFullScreenWakeNotification(
-                        title = "微光 · 15 秒屏幕日出演示",
-                        body = "1600K 深红 → 5600K 晨白"
-                    )
-                )
-                if (!WakeAlarmActivity.isCurrentlyVisible && Settings.canDrawOverlays(this)) {
-                    runCatching { startActivity(createWakeActivityIntent()) }
-                }
-                acquireCpuWakeLock(timeoutMs = 2 * 60 * 1000L)
-                serviceScope.launch {
-                    val config = repository.getAlarmConfig()
-                    runSunriseRamp(config, startMillis = startMillis, targetMillis = targetMillis)
-                }
-            }
-
-            ACTION_NOTIFY_ACTIVITY_VISIBLE -> {
-                // WakeAlarmActivity 已成功显示在锁屏前台，立即收起悬浮窗兜底层避免双窗口重叠
+            ACTION_START_LIGHT_WAKE, ACTION_START_DEMO, ACTION_TRIGGER_ALARM_BACKUP -> startWake(intent)
+            ACTION_NOTIFY_ACTIVITY_VISIBLE -> if (WakeAlarmActivity.isCurrentlyVisible) {
+                cancelHandoff()
                 overlayController.hide()
             }
-
             ACTION_SNOOZE -> startFiveMinuteSnooze()
             ACTION_DISMISS -> dismissAllAndStop()
         }
         return START_NOT_STICKY
     }
 
-    private fun runSunriseRamp(config: WakeAlarmConfig, startMillis: Long, targetMillis: Long) {
+    private fun startWake(intent: Intent) {
+        val demo = intent.action == ACTION_START_DEMO
+        val peak = intent.action == ACTION_TRIGGER_ALARM_BACKUP
+        val now = System.currentTimeMillis()
+        val start = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_LIGHT_START_MILLIS, now)
+            .takeIf { it > 0L } ?: now
+        val target = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_TARGET_ALARM_MILLIS, 0L)
+            .takeIf { it > 0L } ?: if (demo) start + 15_000L else 0L
+        // 广播与延迟直达请求可能在配置读取完成之前先后送达。
+        val sameSession = demo == isDemoSession && target > 0 && target == activeSessionTargetMillis
+        if (sameSession && _runtimeState.value.phase != WakePhase.IDLE &&
+            (!peak || _runtimeState.value.phase == WakePhase.ALARM_RINGING)) return
+
         rampJob?.cancel()
+        cancelHandoff()
+        isDemoSession = demo
+        activeSessionTargetMillis = target
+        val ringing = peak || target in 1L..now
+        _runtimeState.value = WakeRuntimeState(
+            phase = if (ringing) WakePhase.ALARM_RINGING else WakePhase.LIGHT_RAMPING,
+            progress = if (ringing) 1f else 0f,
+            alarmTimeLabel = if (demo) "15秒演示" else "微光"
+        )
+        val title = when {
+            ringing -> "微光 · 到达唤醒时间"
+            demo -> "微光 · 15 秒屏幕日出演示"
+            else -> "微光 · 日出唤醒"
+        }
+        val body = if (ringing) "点击查看或关闭闹钟" else "点击查看渐亮进度"
+        startAsForeground(buildFullScreenWakeNotification(title, body))
+        acquireCpuWakeLock(timeoutMs = when {
+            demo -> 120_000L
+            ringing -> 20 * 60_000L
+            else -> 75 * 60_000L
+        })
+        if (!WakeAlarmActivity.isCurrentlyVisible) scheduleWakeHandoffFallback(title, body)
+        rampJob = serviceScope.launch {
+            val config = repository.getAlarmConfig()
+            if (ringing || target in 1L..System.currentTimeMillis()) {
+                enterPeakAlarmPhase(config, requestWindow = false)
+            } else {
+                runSunriseRamp(config, start, target)
+            }
+        }
+    }
+
+    private suspend fun runSunriseRamp(config: WakeAlarmConfig, startMillis: Long, targetMillis: Long) {
         val maxLevel = torchController.hardwareInfo.maxStrengthLevel
         val effectiveTarget = if (targetMillis > System.currentTimeMillis()) {
             targetMillis
@@ -213,106 +148,76 @@ class WakeForegroundService : Service() {
         val totalSpanMs = (effectiveTarget - effectiveStart).coerceAtLeast(1_000L)
         activeSessionTargetMillis = effectiveTarget
 
-        // 1. 【关键修复】先同步把 _runtimeState 置为 LIGHT_RAMPING，再拉起界面！
-        val initialHp = headphoneGuard.refresh()
-        val initialRemaining = ((effectiveTarget - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L).toInt()
-        _runtimeState.value = WakeRuntimeState(
-            phase = WakePhase.LIGHT_RAMPING,
-            progress = ((System.currentTimeMillis() - effectiveStart).coerceAtLeast(0L).toFloat() / totalSpanMs.toFloat()).coerceIn(0f, 1f),
-            currentTorchLevel = 1,
-            maxTorchLevel = maxLevel,
-            lightSourceMode = config.lightSourceMode,
-            curveType = config.curveType,
-            headphoneConnected = initialHp.isConnected,
-            headphoneName = initialHp.deviceName,
-            alarmTimeLabel = if (isDemoSession) "15秒演示" else config.formattedTime(),
-            remainingSecondsToAlarm = initialRemaining
-        )
-
-        // 2. 屏幕日出模式：首条前台通知已在 0ms 携带 FullScreenIntent，此处仅启动唤醒锁与界面兜底接力
-        if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
-            if (!WakeAlarmActivity.isCurrentlyVisible) {
-                scheduleWakeHandoffFallback(
-                    title = "微光 · 屏幕日出已点亮",
-                    body = "1600K 深红 → 5600K 晨白正在渐亮"
-                )
-            } else {
-                acquirePhysicalScreenWakeLock()
-            }
-        }
-
         val tickMs = if (isDemoSession) 120L else 1000L
 
-        rampJob = serviceScope.launch {
-            var lastAppliedLevel = -1
+        var lastAppliedLevel = -1
 
-            while (isActive) {
-                val now = System.currentTimeMillis()
-                val elapsed = (now - effectiveStart).coerceAtLeast(0L)
-                val progress = (elapsed.toFloat() / totalSpanMs.toFloat()).coerceIn(0f, 1f)
-                val remainingSec = ((effectiveTarget - now).coerceAtLeast(0L) / 1000L).toInt()
+        while (true) {
+            val now = System.currentTimeMillis()
+            val elapsed = (now - effectiveStart).coerceAtLeast(0L)
+            val progress = (elapsed.toFloat() / totalSpanMs.toFloat()).coerceIn(0f, 1f)
+            val remainingSec = ((effectiveTarget - now).coerceAtLeast(0L) / 1000L).toInt()
 
-                val targetLevel = LightCurveEngine.torchLevelForProgress(
-                    progress = progress,
-                    maxLevel = maxLevel,
-                    curveType = config.curveType
-                )
+            val targetLevel = LightCurveEngine.torchLevelForProgress(
+                progress = progress,
+                maxLevel = maxLevel,
+                curveType = config.curveType
+            )
 
-                if (config.lightSourceMode == LightSourceMode.TORCH_FLASH && targetLevel != lastAppliedLevel) {
-                    torchController.setTorchLevel(targetLevel)
-                    lastAppliedLevel = targetLevel
-                }
-
-                val hp = headphoneGuard.refresh()
-                val currentState = WakeRuntimeState(
-                    phase = WakePhase.LIGHT_RAMPING,
-                    progress = progress,
-                    currentTorchLevel = targetLevel,
-                    maxTorchLevel = maxLevel,
-                    lightSourceMode = config.lightSourceMode,
-                    curveType = config.curveType,
-                    headphoneConnected = hp.isConnected,
-                    headphoneName = hp.deviceName,
-                    alarmTimeLabel = if (isDemoSession) "15秒演示" else config.formattedTime(),
-                    remainingSecondsToAlarm = remainingSec
-                )
-                _runtimeState.value = currentState
-
-                // 若 Activity 被后台拦截未能显示，由悬浮窗实时渲染无级日出亮度与色温
-                if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
-                    if (WakeAlarmActivity.isCurrentlyVisible) {
-                        if (overlayController.isShowing) overlayController.hide()
-                    } else if (elapsed >= 650L && Settings.canDrawOverlays(this@WakeForegroundService)) {
-                        overlayController.showOrUpdate(currentState)
-                    }
-                }
-
-                // 仅在手电筒模式，或屏幕日出界面已经成功亮起显示后，才更新静默进度通知，避免覆盖首条 FullScreenIntent
-                if (!isDemoSession &&
-                    (config.lightSourceMode == LightSourceMode.TORCH_FLASH || WakeAlarmActivity.isCurrentlyVisible)
-                ) {
-                    val minLeft = remainingSec / 60
-                    val secLeft = remainingSec % 60
-                    val timeStr = if (minLeft > 0) "${minLeft}分${secLeft}秒" else "${secLeft}秒"
-                    updateOngoingNotification(
-                        title = if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
-                            "微光屏幕日出 · ${(progress * 100).toInt()}%"
-                        } else {
-                            "微光手电筒 · 第 $targetLevel / $maxLevel 档"
-                        },
-                        body = "距离闹钟还有 $timeStr · ${if (hp.isConnected) "耳机已就绪" else "未接耳机将保持静音"}"
-                    )
-                }
-
-                if (now >= effectiveTarget) break
-                delay(tickMs)
+            if (config.lightSourceMode == LightSourceMode.TORCH_FLASH && targetLevel != lastAppliedLevel) {
+                torchController.setTorchLevel(targetLevel)
+                lastAppliedLevel = targetLevel
             }
 
-            enterPeakAlarmPhase(config)
+            val hp = headphoneGuard.refresh()
+            val currentState = WakeRuntimeState(
+                phase = WakePhase.LIGHT_RAMPING,
+                progress = progress,
+                currentTorchLevel = targetLevel,
+                maxTorchLevel = maxLevel,
+                lightSourceMode = config.lightSourceMode,
+                curveType = config.curveType,
+                headphoneConnected = hp.isConnected,
+                headphoneName = hp.deviceName,
+                alarmTimeLabel = if (isDemoSession) "15秒演示" else config.formattedTime(),
+                remainingSecondsToAlarm = remainingSec
+            )
+            _runtimeState.value = currentState
+
+            // 若 Activity 被后台拦截未能显示，由悬浮窗实时渲染无级日出亮度与色温
+            if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
+                if (WakeAlarmActivity.isCurrentlyVisible) {
+                    if (overlayController.isShowing) overlayController.hide()
+                } else if (elapsed >= 650L && Settings.canDrawOverlays(this@WakeForegroundService)) {
+                    overlayController.showOrUpdate(currentState)
+                }
+            }
+
+            // 仅在手电筒模式，或屏幕日出界面已经成功亮起显示后，才更新静默进度通知，避免覆盖首条 FullScreenIntent
+            if (!isDemoSession &&
+                (config.lightSourceMode == LightSourceMode.TORCH_FLASH || WakeAlarmActivity.isCurrentlyVisible)
+            ) {
+                val minLeft = remainingSec / 60
+                val secLeft = remainingSec % 60
+                val timeStr = if (minLeft > 0) "${minLeft}分${secLeft}秒" else "${secLeft}秒"
+                updateOngoingNotification(
+                    title = if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
+                        "微光屏幕日出 · ${(progress * 100).toInt()}%"
+                    } else {
+                        "微光手电筒 · 第 $targetLevel / $maxLevel 档"
+                    },
+                    body = "距离闹钟还有 $timeStr · ${if (hp.isConnected) "耳机已就绪" else "未接耳机将保持静音"}"
+                )
+            }
+
+            if (now >= effectiveTarget) break
+            delay(tickMs)
         }
+
+        enterPeakAlarmPhase(config)
     }
 
-    private fun enterPeakAlarmPhase(config: WakeAlarmConfig) {
+    private fun enterPeakAlarmPhase(config: WakeAlarmConfig, requestWindow: Boolean = true) {
         val maxLevel = torchController.hardwareInfo.maxStrengthLevel
         if (config.lightSourceMode == LightSourceMode.TORCH_FLASH) {
             torchController.setTorchLevel(maxLevel)
@@ -357,7 +262,7 @@ class WakeForegroundService : Service() {
             )
         }
 
-        if (!WakeAlarmActivity.isCurrentlyVisible) {
+        if (requestWindow && !WakeAlarmActivity.isCurrentlyVisible) {
             wakeScreenAndLaunchActivity(
                 title = "早安 · ${config.label}",
                 body = if (hp.isConnected) "日出已达峰值 · 耳机轻柔响铃中" else "日出已达峰值 · 未接耳机已保持静音"
@@ -414,34 +319,32 @@ class WakeForegroundService : Service() {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setContentIntent(fullScreenPending)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setFullScreenIntent(fullScreenPending, true)
             .addAction(0, "关闭微光", dismissPending)
             .build()
     }
 
+    private fun cancelHandoff() {
+        handoffJob?.cancel()
+        handoffJob = null
+        cancelFullScreenNotification()
+    }
+
     private fun scheduleWakeHandoffFallback(title: String, body: String) {
-        val wakeIntent = createWakeActivityIntent()
-        serviceScope.launch {
-            delay(350L)
-            acquirePhysicalScreenWakeLock()
-            if (!WakeAlarmActivity.isCurrentlyVisible) {
-                runCatching { startActivity(wakeIntent) }
+        handoffJob?.cancel()
+        handoffJob = serviceScope.launch {
+            if (Settings.canDrawOverlays(this@WakeForegroundService)) {
+                runCatching { startActivity(createWakeActivityIntent()) }
             }
-            delay(400L)
+            // 给系统处理首条全屏通知的机会。锁屏卡片也会亮屏，不能用 isInteractive 判断成功。
+            delay(750L)
+            if (WakeAlarmActivity.isCurrentlyVisible) return@launch
             ensureScreenAwakeFallback()
             delay(850L)
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            if (!pm.isInteractive && _runtimeState.value.phase != WakePhase.IDLE) {
-                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                val fsiNotification = buildFullScreenWakeNotification(title, body)
-                manager.cancel(NOTIFICATION_ID_FULLSCREEN)
-                manager.notify(NOTIFICATION_ID_FULLSCREEN, fsiNotification)
-                delay(200L)
-                acquirePhysicalScreenWakeLock()
-                if (!WakeAlarmActivity.isCurrentlyVisible) {
-                    runCatching { startActivity(wakeIntent) }
-                }
-            }
+            if (WakeAlarmActivity.isCurrentlyVisible) return@launch
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.notify(NOTIFICATION_ID_FULLSCREEN, buildFullScreenWakeNotification(title, body))
         }
     }
 
@@ -481,10 +384,11 @@ class WakeForegroundService : Service() {
     }
 
     private fun startFiveMinuteSnooze() {
+        AlarmScheduler(applicationContext).cancelDelayedLaunch(isDemoSession)
         rampJob?.cancel()
         audioPlayer.stop()
         vibrationEngine.stop()
-        cancelFullScreenNotification()
+        cancelHandoff()
 
         val maxLevel = torchController.hardwareInfo.maxStrengthLevel
         val snoozeMs = 5 * 60_000L
@@ -529,6 +433,7 @@ class WakeForegroundService : Service() {
     }
 
     private fun dismissAllAndStop() {
+        AlarmScheduler(applicationContext).cancelDelayedLaunch(isDemoSession)
         rampJob?.cancel()
         rampJob = null
         activeSessionTargetMillis = -1L
@@ -536,7 +441,7 @@ class WakeForegroundService : Service() {
         vibrationEngine.stop()
         torchController.turnOff()
         overlayController.hide()
-        cancelFullScreenNotification()
+        cancelHandoff()
         releaseScreenWakeLock()
 
         _runtimeState.value = WakeRuntimeState(
@@ -653,7 +558,7 @@ class WakeForegroundService : Service() {
         torchController.turnOff()
         overlayController.hide()
         headphoneGuard.stopMonitoring()
-        cancelFullScreenNotification()
+        cancelHandoff()
         releaseScreenWakeLock()
         releaseCpuWakeLock()
         serviceScope.cancel()
