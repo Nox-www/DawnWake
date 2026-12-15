@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +58,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -82,6 +85,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.dawnwake.app.data.AlarmSoundPreset
+import com.dawnwake.app.data.removeCustomTrack
+import com.dawnwake.app.data.selectCustomTrack
 import com.dawnwake.app.data.LightCurveType
 import com.dawnwake.app.data.LightSourceMode
 import com.dawnwake.app.data.VibrationPatternMode
@@ -115,7 +120,9 @@ fun SkyspaceMainScreen(
     onToggleThemePreview: () -> Unit,
     onUpdateConfig: (WakeAlarmConfig) -> Unit,
     onPickCustomAudio: () -> Unit,
-    onPreviewSound: (AlarmSoundPreset) -> Unit,
+    previewUri: String?,
+    onEditCustomAudio: ((WakeAlarmConfig) -> WakeAlarmConfig) -> Unit,
+    onPreviewSound: (AlarmSoundPreset, String?) -> Unit,
     onStopPreviewSound: () -> Unit,
     onPlayVibrationTest: () -> Unit,
     onStart15SecSunriseDemo: () -> Unit,
@@ -488,6 +495,8 @@ fun SkyspaceMainScreen(
                 val sound = when {
                     !config.headphoneAudioEnabled -> "铃声已关"
                     !headphoneStatus.isConnected -> "未接耳机，响铃时静音"
+                    config.soundPreset == AlarmSoundPreset.CUSTOM_MP3 && config.shuffleCustomAudio ->
+                        "随机铃声 · ${config.customAudioTracks.size} 首"
                     config.soundPreset == AlarmSoundPreset.CUSTOM_MP3 -> config.customAudioName ?: "自定义铃声"
                     else -> config.soundPreset.title
                 }
@@ -710,7 +719,7 @@ fun SkyspaceMainScreen(
                     )
                 }
 
-                SectionLabel("10 首内置柔和音色 + 本地 MP3（点击即试听）")
+                SectionLabel("内置铃声点按试听 · 本地铃声可多选")
                 AlarmSoundPreset.entries.forEach { preset ->
                     val selected = config.soundPreset == preset
                     val isPlaying = playingPreset == preset
@@ -724,8 +733,12 @@ fun SkyspaceMainScreen(
                                 if (preset == AlarmSoundPreset.CUSTOM_MP3 && config.customAudioUri == null) {
                                     onPickCustomAudio()
                                 } else {
-                                    onUpdateConfig(config.copy(soundPreset = preset))
-                                    onPreviewSound(preset)
+                                    if (preset == AlarmSoundPreset.CUSTOM_MP3) {
+                                        onEditCustomAudio { it.copy(soundPreset = preset) }
+                                    } else {
+                                        onUpdateConfig(config.copy(soundPreset = preset))
+                                        onPreviewSound(preset, null)
+                                    }
                                 }
                             }
                             .padding(horizontal = 14.dp, vertical = 11.dp),
@@ -739,7 +752,9 @@ fun SkyspaceMainScreen(
                             )
                             Text(
                                 text = if (preset == AlarmSoundPreset.CUSTOM_MP3 && !config.customAudioName.isNullOrBlank()) {
-                                    "已导入：${config.customAudioName}"
+                                    val count = config.customAudioTracks.size
+                                    if (config.shuffleCustomAudio) "随机播放 · $count 首"
+                                    else "共 $count 首 · 固定播放：${config.customAudioName}"
                                 } else {
                                     preset.subtitle
                                 },
@@ -751,7 +766,7 @@ fun SkyspaceMainScreen(
                             TextButton(onClick = onPickCustomAudio) {
                                 Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text(if (config.customAudioUri == null) "导入" else "更换", color = palette.dawnAmber)
+                                Text("添加", color = palette.dawnAmber)
                             }
                         } else {
                             Box(
@@ -767,6 +782,61 @@ fun SkyspaceMainScreen(
                                     tint = if (isPlaying) Color(0xFF140D04) else palette.dawnAmber,
                                     modifier = Modifier.size(16.dp)
                                 )
+                            }
+                        }
+                    }
+                }
+
+                if (config.customAudioTracks.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("随机播放", style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary)
+                            Text(
+                                if (config.customAudioTracks.size > 1) "每次响铃随机选一首，点歌名可改为固定播放"
+                                else "再添加一首即可开启随机播放",
+                                style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary
+                            )
+                        }
+                        Switch(
+                            checked = config.soundPreset == AlarmSoundPreset.CUSTOM_MP3 && config.shuffleCustomAudio,
+                            enabled = config.customAudioTracks.size > 1,
+                            onCheckedChange = { enabled ->
+                                onEditCustomAudio { current ->
+                                    if (current.customAudioTracks.size < 2) current
+                                    else current.copy(soundPreset = AlarmSoundPreset.CUSTOM_MP3, shuffleCustomAudio = enabled)
+                                }
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = palette.dawnAmber)
+                        )
+                    }
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+                        items(config.customAudioTracks, key = { it.uri }) { track ->
+                            val fixed = config.soundPreset == AlarmSoundPreset.CUSTOM_MP3 &&
+                                !config.shuffleCustomAudio && config.customAudioUri == track.uri
+                            val playing = playingPreset == AlarmSoundPreset.CUSTOM_MP3 && previewUri == track.uri
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (fixed) "✓  ${track.name}" else track.name,
+                                    modifier = Modifier.weight(1f)
+                                        .clickable(role = Role.Button) { onEditCustomAudio { it.selectCustomTrack(track.uri) } }
+                                        .padding(vertical = 12.dp),
+                                    color = if (fixed) palette.dawnAmber else palette.textPrimary,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                IconButton(onClick = { onPreviewSound(AlarmSoundPreset.CUSTOM_MP3, track.uri) }) {
+                                    Icon(
+                                        if (playing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (playing) "停止试听" else "试听 ${track.name}",
+                                        tint = palette.dawnAmber
+                                    )
+                                }
+                                TextButton(onClick = { onEditCustomAudio { it.removeCustomTrack(track.uri) } }) {
+                                    Text("移除", color = palette.textSecondary)
+                                }
                             }
                         }
                     }

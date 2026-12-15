@@ -16,7 +16,6 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.dawnwake.app.data.WakePhase
 import com.dawnwake.app.data.WakeRuntimeState
 import com.dawnwake.app.engine.LightCurveEngine
 
@@ -46,6 +45,13 @@ class SunriseOverlayController(
     val isShowing: Boolean
         get() = rootView != null
 
+    // addView 成功本身不能证明窗口已经可以呈现光线。
+    val isPresenting: Boolean
+        get() = rootView?.let {
+            it.isAttachedToWindow && it.isShown && it.windowVisibility == View.VISIBLE &&
+                it.display?.state == android.view.Display.STATE_ON
+        } == true
+
     @Suppress("DEPRECATION")
     fun showOrUpdate(state: WakeRuntimeState) {
         if (!Settings.canDrawOverlays(context)) return
@@ -70,7 +76,7 @@ class SunriseOverlayController(
             setTextColor(fgPrimary)
         }
         statusText?.apply {
-            text = if (state.phase == WakePhase.ALARM_RINGING) {
+            text = if (state.progress >= 1f) {
                 "屏幕日出已达峰值 · ${kelvin}K · 100% 亮度"
             } else {
                 "屏幕日出渐亮中 · ${kelvin}K · ${(6 + intensity * 94).toInt()}% 亮度"
@@ -88,7 +94,8 @@ class SunriseOverlayController(
         snoozeBtn?.setTextColor(fgPrimary)
 
         layoutParams?.let { lp ->
-            if (kotlin.math.abs(lp.screenBrightness - brightness) >= 0.01f) {
+            if (kotlin.math.abs(lp.screenBrightness - brightness) >= 0.01f ||
+                (brightness == 1f && lp.screenBrightness != 1f)) {
                 lp.screenBrightness = brightness
                 runCatching { windowManager.updateViewLayout(view, lp) }
             }

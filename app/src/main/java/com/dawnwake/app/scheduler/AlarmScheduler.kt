@@ -63,15 +63,32 @@ class AlarmScheduler(private val context: Context) {
             lightStartMillis = times.lightStartMillis
         )
 
+        // Protect the actual user-selected deadline first. Idle alarms can be batched
+        // or reordered by Android, especially when the sunrise starts close to the deadline.
         try {
             alarmManager.setAlarmClock(
-                AlarmManager.AlarmClockInfo(times.lightStartMillis, showIntent),
-                lightReceiverPending
+                AlarmManager.AlarmClockInfo(times.targetAlarmMillis, showIntent),
+                backupPending
             )
+        } catch (e: SecurityException) {
+            Log.e(TAG, "Exact alarm permission denied for ringing deadline", e)
+            return null
+        }
 
-            if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE &&
-                times.lightStartMillis + 1_200L < times.targetAlarmMillis) {
-                // +1.2 秒直拉锁屏 Activity 双保险（AOSP 与允许后台弹出的设备可额外直拉）
+        if (times.lightStartMillis < times.targetAlarmMillis) {
+            try {
+                alarmManager.setAlarmClock(
+                    AlarmManager.AlarmClockInfo(times.lightStartMillis, showIntent),
+                    lightReceiverPending
+                )
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Could not schedule sunrise; keeping ringing deadline", e)
+            }
+        }
+
+        if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE &&
+            times.lightStartMillis + 1_200L < times.targetAlarmMillis) {
+            try {
                 val directActivityPending = createWakeActivityPendingIntent(
                     requestCode = REQ_DIRECT_WAKE_ACTIVITY + config.id,
                     isDemo = false,
@@ -79,18 +96,12 @@ class AlarmScheduler(private val context: Context) {
                     targetAlarmMillis = times.targetAlarmMillis
                 )
                 scheduleExactWakeup(times.lightStartMillis + 1_200L, directActivityPending)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Could not schedule optional direct activity launch", e)
             }
-
-            // 正点峰值兜底触发
-            if (times.lightStartMillis < times.targetAlarmMillis) {
-                scheduleExactWakeup(times.targetAlarmMillis, backupPending)
-            }
-
-            Log.i(TAG, "Scheduled lightStart=${times.lightStartMillis}, targetAlarm=${times.targetAlarmMillis}")
-        } catch (e: SecurityException) {
-            Log.e(TAG, "Exact alarm permission denied", e)
-            return null
         }
+
+        Log.i(TAG, "Scheduled lightStart=${times.lightStartMillis}, targetAlarm=${times.targetAlarmMillis}")
 
         return times
     }
@@ -143,6 +154,17 @@ class AlarmScheduler(private val context: Context) {
         }
         val pending = PendingIntent.getActivity(
             context, request, intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        ) ?: return
+        alarmManager.cancel(pending)
+    }
+
+    fun cancelRingingDeadline(alarmId: Int = 1) {
+        val intent = Intent(context, AlarmTriggerReceiver::class.java).apply {
+            action = AlarmTriggerReceiver.ACTION_TRIGGER_ALARM_BACKUP
+        }
+        val pending = PendingIntent.getBroadcast(
+            context, REQ_ALARM_BACKUP + alarmId, intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
         ) ?: return
         alarmManager.cancel(pending)
     }

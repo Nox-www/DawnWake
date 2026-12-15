@@ -9,15 +9,21 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import com.dawnwake.app.R
 import com.dawnwake.app.data.AlarmSoundPreset
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.sqrt
 
 /**
@@ -78,59 +84,80 @@ class HeadphoneOnlyAlarmPlayer(
         focusRequest = request
         audioManager.requestAudioFocus(request)
 
-        playJob = scope.launch(Dispatchers.Default) {
+        playJob = scope.launch(Dispatchers.IO) {
             val useCustom = preset == AlarmSoundPreset.CUSTOM_MP3 && !customAudioUri.isNullOrBlank()
             val customUri = if (useCustom) runCatching { Uri.parse(customAudioUri) }.getOrNull() else null
             val rawRes = preset.rawResId ?: R.raw.sound_01_rhodes_dawn
 
-            val envelope = if (onMelodyEnergy != null) {
-                if (customUri != null) extractUriEnvelope(customUri) else extractRawEnvelope(rawRes)
-            } else {
-                null
-            }
-
             val player = MediaPlayer()
+            var analysis: Job? = null
             mediaPlayer = player
             try {
-                player.setAudioAttributes(mediaAttributes)
-                if (customUri != null) {
-                    player.setDataSource(context, customUri)
-                } else {
-                    val afd = context.resources.openRawResourceFd(rawRes)
-                    afd.use {
-                        player.setDataSource(it.fileDescriptor, it.startOffset, it.length)
+                fun prepareSource(uri: Uri?) {
+                    player.setAudioAttributes(mediaAttributes)
+                    if (uri != null) {
+                        player.setDataSource(context, uri)
+                    } else {
+                        context.resources.openRawResourceFd(rawRes).use {
+                            player.setDataSource(it.fileDescriptor, it.startOffset, it.length)
+                        }
                     }
+                    player.isLooping = true
+                    player.prepare()
                 }
-                player.isLooping = true
-                player.prepare()
 
+                val playingUri = try {
+                    prepareSource(customUri)
+                    customUri
+                } catch (e: Exception) {
+                    ensureActive()
+                    if (customUri == null || allowSpeakerForPreview) throw e
+                    Log.w(TAG, "Custom track unavailable; using built-in alarm.")
+                    player.reset()
+                    prepareSource(null)
+                    null
+                }
+                ensureActive()
                 if (!allowSpeakerForPreview && !routeGuard.isConnectedNow()) return@launch
-                val initGain = if (allowSpeakerForPreview) 0.9f else 0.06f
+                val initGain = if (allowSpeakerForPreview) 0.9f else alarmPlaybackGain(fadeInSeconds, 0L)
                 player.setVolume(initGain, initGain)
                 player.start()
+                val startMs = SystemClock.elapsedRealtime()
+                if (!allowSpeakerForPreview) Log.i(TAG, "Playback started at ${System.currentTimeMillis()}, fadeSeconds=$fadeInSeconds")
 
-                val startMs = System.currentTimeMillis()
-                val fadeMs = (fadeInSeconds.coerceAtLeast(1) * 1000L).toFloat()
+                // Analysis only enhances vibration. Never make playback wait for a decoder.
+                val envelope = AtomicReference<FloatArray?>(null)
+                if (onMelodyEnergy != null) {
+                    analysis = launch(Dispatchers.IO) {
+                        val values = withTimeoutOrNull(5_000L) {
+                            if (playingUri != null) extractUriEnvelope(playingUri) else extractRawEnvelope(rawRes)
+                        }
+                        envelope.set(values)
+                    }
+                }
 
                 while (isActive && player.isPlaying) {
                     if (!allowSpeakerForPreview && !routeGuard.isConnectedNow()) {
                         Log.i(TAG, "Headphones lost during alarm; stopping immediately.")
                         break
                     }
-                    if (!allowSpeakerForPreview) {
-                        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
-                        val gain = (elapsed / fadeMs).coerceIn(0.06f, 1f)
+                    if (!allowSpeakerForPreview && fadeInSeconds > 0) {
+                        val elapsed = SystemClock.elapsedRealtime() - startMs
+                        val gain = alarmPlaybackGain(fadeInSeconds, elapsed)
                         player.setVolume(gain, gain)
                     }
                     if (onMelodyEnergy != null) {
                         val posMs = runCatching { player.currentPosition }.getOrDefault(0)
-                        onMelodyEnergy(sampleEnvelopeAt(envelope, posMs))
+                        onMelodyEnergy(sampleEnvelopeAt(envelope.get(), posMs))
                     }
                     delay(60L)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Audio playback error", e)
             } finally {
+                analysis?.cancel()
                 onMelodyEnergy?.invoke(0f)
                 releasePlayer(player)
                 if (mediaPlayer === player) mediaPlayer = null
@@ -156,7 +183,7 @@ class HeadphoneOnlyAlarmPlayer(
         }
     }
 
-    private fun extractRawEnvelope(rawRes: Int): FloatArray? {
+    private suspend fun extractRawEnvelope(rawRes: Int): FloatArray? {
         return try {
             val bytes = context.resources.openRawResource(rawRes).use { it.readBytes() }
             if (bytes.size <= 44) return null
@@ -167,6 +194,7 @@ class HeadphoneOnlyAlarmPlayer(
             val result = FloatArray(bucketCount)
             var peak = 0.05f
             for (b in 0 until bucketCount) {
+                currentCoroutineContext().ensureActive()
                 var sumSq = 0.0
                 val base = 44 + b * samplesPerBucket * 2
                 for (i in 0 until samplesPerBucket) {
@@ -182,13 +210,15 @@ class HeadphoneOnlyAlarmPlayer(
                 if (rms > peak) peak = rms
             }
             FloatArray(bucketCount) { i -> (result[i] / peak).coerceIn(0f, 1f) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun extractUriEnvelope(uri: Uri): FloatArray? {
-        val extractor = MediaExtractor()
+    private suspend fun extractUriEnvelope(uri: Uri): FloatArray? {
+        val extractor = runCatching { MediaExtractor() }.getOrNull() ?: return null
         var codec: MediaCodec? = null
         return try {
             extractor.setDataSource(context, uri, null)
@@ -223,6 +253,7 @@ class HeadphoneOnlyAlarmPlayer(
             var inputDone = false
 
             while (buckets.size < maxBuckets) {
+                currentCoroutineContext().ensureActive()
                 if (!inputDone) {
                     val inIdx = codec.dequeueInputBuffer(5_000)
                     if (inIdx >= 0) {
@@ -266,10 +297,13 @@ class HeadphoneOnlyAlarmPlayer(
             if (buckets.isEmpty()) return null
             val peak = buckets.maxOrNull()?.coerceAtLeast(0.05f) ?: 1f
             FloatArray(buckets.size) { i -> (buckets[i] / peak).coerceIn(0f, 1f) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         } finally {
-            runCatching { codec?.stop(); codec?.release() }
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
             runCatching { extractor.release() }
         }
     }

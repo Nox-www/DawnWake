@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.view.WindowManager
 import androidx.test.core.app.ApplicationProvider
+import com.dawnwake.app.data.WakeAlarmConfig
 import com.dawnwake.app.data.WakePhase
 import com.dawnwake.app.receiver.AlarmTriggerReceiver
 import com.dawnwake.app.scheduler.AlarmScheduler
@@ -77,6 +78,26 @@ class BackgroundScreenOffWakeTest {
         )
         val hasAlarmClock = scheduled.any { it.alarmClockInfo != null }
         assertTrue("Must register a privileged AlarmClockInfo entry", hasAlarmClock)
+    }
+
+    @Test
+    fun regularAlarm_registersRingingDeadlineAndSunriseAsAlarmClockEntries() {
+        val alarmManager = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val shadowAm = shadowOf(alarmManager)
+        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val future = java.time.ZonedDateTime.now().plusHours(1)
+        val config = WakeAlarmConfig(enabled = true, hour = future.hour, minute = future.minute,
+            repeatDays = emptySet(), lightDurationMinutes = 15)
+        val scheduler = AlarmScheduler(app)
+        val times = requireNotNull(scheduler.schedule(config))
+
+        val alarmClockTimes = shadowAm.scheduledAlarms.mapNotNull { it.alarmClockInfo?.triggerTime }.toSet()
+        assertTrue(times.lightStartMillis < times.targetAlarmMillis)
+        assertTrue("Ringing deadline must be a user-visible alarm clock", times.targetAlarmMillis in alarmClockTimes)
+        assertTrue(times.lightStartMillis in alarmClockTimes)
+
+        scheduler.cancel(config.id)
+        assertTrue(shadowAm.scheduledAlarms.none { it.alarmClockInfo?.triggerTime?.let(alarmClockTimes::contains) == true })
     }
 
     @Test

@@ -26,6 +26,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.dawnwake.app.data.AlarmRepository
 import com.dawnwake.app.data.AlarmSoundPreset
+import com.dawnwake.app.data.CustomAudioTrack
+import com.dawnwake.app.data.withImportedTracks
 import com.dawnwake.app.data.WakeAlarmConfig
 import com.dawnwake.app.engine.HeadphoneOnlyAlarmPlayer
 import com.dawnwake.app.engine.HeadphoneRouteGuard
@@ -35,6 +37,8 @@ import com.dawnwake.app.service.WakeForegroundService
 import com.dawnwake.app.system.PermissionGuardHelper
 import com.dawnwake.app.ui.screens.SkyspaceMainScreen
 import com.dawnwake.app.ui.theme.DawnWakeTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -108,7 +112,9 @@ class MainActivity : ComponentActivity() {
         var guardSnapshot by remember { mutableStateOf(PermissionGuardHelper.inspect(this)) }
         var playingPreset by remember { mutableStateOf<AlarmSoundPreset?>(null) }
 
+        var previewUri by remember { mutableStateOf<String?>(null) }
         val stopPreview: () -> Unit = {
+            previewUri = null
             previewAudioPlayer.stop()
             vibrationEngine.stop()
             playingPreset = null
@@ -143,32 +149,62 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val audioPickerLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.OpenDocument()
-        ) { uri ->
-            if (uri != null) {
-                runCatching {
-                    contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
+        // Use the latest persisted model after the picker returns. It may have replaced
+        // the Activity and the initial Compose snapshot may still contain defaults.
+        suspend fun editLibrary(transform: (WakeAlarmConfig) -> WakeAlarmConfig): Int? {
+            return try {
+                saveLock.withLock {
+                    val previous = repository.getAlarmConfig()
+                    val edited = transform(previous)
+                    if (edited != previous) {
+                        repository.saveAlarmConfig(edited)
+                        val kept = edited.customAudioTracks.mapTo(hashSetOf()) { it.uri }
+                        withContext(Dispatchers.IO) {
+                            previous.customAudioTracks.filterNot { it.uri in kept }.forEach {
+                                runCatching {
+                                    contentResolver.releasePersistableUriPermission(
+                                        Uri.parse(it.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    edited.customAudioTracks.size - previous.customAudioTracks.size
                 }
-                val fileName = resolveDisplayName(uri)
+            } catch (error: java.io.IOException) {
+                Toast.makeText(this@MainActivity, "铃声列表保存失败，请重试", Toast.LENGTH_LONG).show()
+                null
+            }
+        }
+
+        val audioPickerLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenMultipleDocuments()
+        ) { uris ->
+            if (uris.isNotEmpty()) {
                 stopPreview()
-                val updated = config.copy(
-                    soundPreset = AlarmSoundPreset.CUSTOM_MP3,
-                    customAudioUri = uri.toString(),
-                    customAudioName = fileName
-                )
-                saveAndSchedule(updated)
-                playingPreset = AlarmSoundPreset.CUSTOM_MP3
-                previewAudioPlayer.start(
-                    scope = scope,
-                    preset = AlarmSoundPreset.CUSTOM_MP3,
-                    customAudioUri = uri.toString(),
-                    fadeInSeconds = 1,
-                    allowSpeakerForPreview = true
-                )
+                scope.launch {
+                    val selected = uris.distinct()
+                    val imported = withContext(Dispatchers.IO) {
+                        selected.mapNotNull { uri ->
+                            // Only keep durable grants: a temporary grant may be gone by morning.
+                            runCatching {
+                                contentResolver.takePersistableUriPermission(
+                                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                )
+                                CustomAudioTrack(uri.toString(), resolveDisplayName(uri))
+                            }.getOrNull()
+                        }
+                    }
+                    val added = if (imported.isEmpty()) 0 else {
+                        editLibrary { it.withImportedTracks(imported) } ?: return@launch
+                    }
+                    val result = buildList {
+                        if (added > 0) add("已添加 $added 首")
+                        if (imported.size > added) add("已跳过 ${imported.size - added} 首重复铃声")
+                        if (selected.size > imported.size) add("${selected.size - imported.size} 首无法保留访问权限，请从本机文件重新选择")
+                    }
+                    Toast.makeText(this@MainActivity, result.joinToString("，"), Toast.LENGTH_LONG).show()
+                }
             }
         }
 
@@ -195,20 +231,26 @@ class MainActivity : ComponentActivity() {
                 headphoneStatus = headphoneStatus,
                 guardSnapshot = guardSnapshot,
                 playingPreset = playingPreset,
+                previewUri = previewUri,
+                onEditCustomAudio = { transform ->
+                    stopPreview()
+                    scope.launch { editLibrary(transform) }
+                },
                 isDarkTheme = isDark,
                 onToggleThemePreview = { themeOverride = !isDark },
                 onUpdateConfig = saveAndSchedule,
                 onPickCustomAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                onPreviewSound = { preset ->
-                    if (playingPreset == preset) {
+                onPreviewSound = { preset, uri ->
+                    if (playingPreset == preset && previewUri == uri) {
                         stopPreview()
                     } else {
                         stopPreview()
                         playingPreset = preset
+                        previewUri = uri
                         previewAudioPlayer.start(
                             scope = scope,
                             preset = preset,
-                            customAudioUri = config.customAudioUri,
+                            customAudioUri = uri,
                             fadeInSeconds = 1,
                             allowSpeakerForPreview = true, // 试听不限耳机，正式闹钟仍严格仅耳机
                             onMelodyEnergy = { energy ->

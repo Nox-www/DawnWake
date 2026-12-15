@@ -11,7 +11,9 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.dawnwake.app.DawnWakeApp
 import com.dawnwake.app.data.AlarmRepository
@@ -24,6 +26,8 @@ import com.dawnwake.app.engine.HeadphoneRouteGuard
 import com.dawnwake.app.engine.LightCurveEngine
 import com.dawnwake.app.engine.MicroVibrationEngine
 import com.dawnwake.app.engine.TorchController
+import com.dawnwake.app.engine.VisibleLightRamp
+import com.dawnwake.app.engine.chooseAlarmAudioUri
 import com.dawnwake.app.receiver.AlarmTriggerReceiver
 import com.dawnwake.app.scheduler.AlarmScheduler
 import com.dawnwake.app.ui.wake.SunriseOverlayController
@@ -58,6 +62,7 @@ class WakeForegroundService : Service() {
     private var handoffJob: Job? = null
     private var isDemoSession: Boolean = false
     private var activeSessionTargetMillis: Long = -1L
+    private var lightRamp = VisibleLightRamp()
 
     override fun onCreate() {
         super.onCreate()
@@ -99,6 +104,7 @@ class WakeForegroundService : Service() {
             .takeIf { it > 0L } ?: now
         val target = intent.getLongExtra(AlarmTriggerReceiver.EXTRA_TARGET_ALARM_MILLIS, 0L)
             .takeIf { it > 0L } ?: if (demo) start + 15_000L else 0L
+        Log.i("WakeForegroundService", "Start wake action=${intent.action} actual=$now lightStart=$start target=$target")
         // 广播与延迟直达请求可能在配置读取完成之前先后送达。
         val sameSession = demo == isDemoSession && target > 0 && target == activeSessionTargetMillis
         if (sameSession && _runtimeState.value.phase != WakePhase.IDLE &&
@@ -109,10 +115,13 @@ class WakeForegroundService : Service() {
         isDemoSession = demo
         activeSessionTargetMillis = target
         val ringing = peak || target in 1L..now
-        _runtimeState.value = WakeRuntimeState(
-            phase = if (ringing) WakePhase.ALARM_RINGING else WakePhase.LIGHT_RAMPING,
-            progress = if (ringing) 1f else 0f,
+        if (!sameSession) lightRamp = VisibleLightRamp(if (demo) 15_000L else 60_000L)
+        val initial = if (sameSession) _runtimeState.value else WakeRuntimeState(
             alarmTimeLabel = if (demo) "15秒演示" else "微光"
+        )
+        _runtimeState.value = initial.copy(
+            phase = if (ringing) WakePhase.ALARM_RINGING else WakePhase.LIGHT_RAMPING,
+            progress = if (ringing) 1f else lightRamp.progress
         )
         val title = when {
             ringing -> "微光 · 到达唤醒时间"
@@ -139,13 +148,12 @@ class WakeForegroundService : Service() {
 
     private suspend fun runSunriseRamp(config: WakeAlarmConfig, startMillis: Long, targetMillis: Long) {
         val maxLevel = torchController.hardwareInfo.maxStrengthLevel
-        val effectiveTarget = if (targetMillis > System.currentTimeMillis()) {
+        val effectiveTarget = if (targetMillis > 0L) {
             targetMillis
         } else {
             System.currentTimeMillis() + config.lightDurationMinutes * 60_000L
         }
         val effectiveStart = startMillis.coerceAtMost(effectiveTarget - 1_000L)
-        val totalSpanMs = (effectiveTarget - effectiveStart).coerceAtLeast(1_000L)
         activeSessionTargetMillis = effectiveTarget
 
         val tickMs = if (isDemoSession) 120L else 1000L
@@ -155,8 +163,10 @@ class WakeForegroundService : Service() {
         while (true) {
             val now = System.currentTimeMillis()
             val elapsed = (now - effectiveStart).coerceAtLeast(0L)
-            val progress = (elapsed.toFloat() / totalSpanMs.toFloat()).coerceIn(0f, 1f)
-            val remainingSec = ((effectiveTarget - now).coerceAtLeast(0L) / 1000L).toInt()
+            if (now >= effectiveTarget) break
+            val remainingMs = effectiveTarget - now
+            val progress = sampleLight(config, remainingMs)
+            val remainingSec = ((remainingMs + 999L) / 1000L).toInt()
 
             val targetLevel = LightCurveEngine.torchLevelForProgress(
                 progress = progress,
@@ -210,19 +220,24 @@ class WakeForegroundService : Service() {
                 )
             }
 
-            if (now >= effectiveTarget) break
-            delay(tickMs)
+            delay(minOf(tickMs, (effectiveTarget - System.currentTimeMillis()).coerceAtLeast(0L)))
         }
 
         enterPeakAlarmPhase(config)
     }
 
+    private fun sampleLight(config: WakeAlarmConfig, remainingMs: Long): Float {
+        val visible = config.lightSourceMode == LightSourceMode.TORCH_FLASH ||
+            WakeAlarmActivity.isCurrentlyVisible || overlayController.isPresenting
+        return lightRamp.sample(SystemClock.uptimeMillis(), remainingMs, visible)
+    }
+
+    // 到了闹钟时间就优先叫醒，不补做已经错过的渐亮。
     private fun enterPeakAlarmPhase(config: WakeAlarmConfig, requestWindow: Boolean = true) {
         val maxLevel = torchController.hardwareInfo.maxStrengthLevel
-        if (config.lightSourceMode == LightSourceMode.TORCH_FLASH) {
-            torchController.setTorchLevel(maxLevel)
-        }
-
+        val target = activeSessionTargetMillis
+        val substantiallyLate = !isDemoSession && target > 0L &&
+            System.currentTimeMillis() - target >= 5_000L
         val hp = headphoneGuard.refresh()
         val peakState = WakeRuntimeState(
             phase = WakePhase.ALARM_RINGING,
@@ -250,26 +265,28 @@ class WakeForegroundService : Service() {
             audioPlayer.start(
                 scope = serviceScope,
                 preset = config.soundPreset,
-                customAudioUri = config.customAudioUri,
-                fadeInSeconds = if (isDemoSession) 4 else config.audioFadeInSeconds,
+                customAudioUri = chooseAlarmAudioUri(config),
+                fadeInSeconds = when {
+                    substantiallyLate -> 0
+                    isDemoSession -> 4
+                    else -> config.audioFadeInSeconds
+                },
                 autoVolumePercent = config.autoHeadphoneVolumePercent,
                 allowSpeakerForPreview = false,
-                onMelodyEnergy = { energy ->
-                    if (config.microVibrationEnabled) {
-                        vibrationEngine.feedMelodyEnergy(energy)
-                    }
-                }
+                onMelodyEnergy = if (config.microVibrationEnabled) vibrationEngine::feedMelodyEnergy else null
             )
         }
 
         if (requestWindow && !WakeAlarmActivity.isCurrentlyVisible) {
             wakeScreenAndLaunchActivity(
                 title = "早安 · ${config.label}",
-                body = if (hp.isConnected) "日出已达峰值 · 耳机轻柔响铃中" else "日出已达峰值 · 未接耳机已保持静音"
+                body = if (hp.isConnected && config.headphoneAudioEnabled) "已到唤醒时间 · 耳机轻柔响铃中" else "已到唤醒时间 · 保持静音"
             )
-            if (config.lightSourceMode == LightSourceMode.SCREEN_SUNRISE && overlayController.isShowing) {
-                overlayController.showOrUpdate(peakState)
-            }
+        }
+        if (config.lightSourceMode == LightSourceMode.TORCH_FLASH) {
+            torchController.setTorchLevel(maxLevel)
+        } else if (overlayController.isShowing) {
+            overlayController.showOrUpdate(peakState)
         }
     }
 
@@ -384,7 +401,12 @@ class WakeForegroundService : Service() {
     }
 
     private fun startFiveMinuteSnooze() {
-        AlarmScheduler(applicationContext).cancelDelayedLaunch(isDemoSession)
+        AlarmScheduler(applicationContext).apply {
+            cancelDelayedLaunch(isDemoSession)
+            if (!isDemoSession && activeSessionTargetMillis > System.currentTimeMillis()) {
+                cancelRingingDeadline()
+            }
+        }
         rampJob?.cancel()
         audioPlayer.stop()
         vibrationEngine.stop()
@@ -401,7 +423,9 @@ class WakeForegroundService : Service() {
                 torchController.setTorchLevel(1)
             }
             while (isActive) {
-                val remSec = ((target - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L).toInt()
+                val remainingMs = target - System.currentTimeMillis()
+                if (remainingMs <= 0L) break
+                val remSec = ((remainingMs + 999L) / 1000L).toInt()
                 val hp = headphoneGuard.refresh()
                 val snoozeState = WakeRuntimeState(
                     phase = WakePhase.LIGHT_RAMPING,
@@ -425,8 +449,7 @@ class WakeForegroundService : Service() {
                     title = "小睡 5 分钟 · 保持微光",
                     body = "还有 ${min}分${sec}秒 再次唤醒"
                 )
-                if (remSec <= 0) break
-                delay(1000L)
+                delay(minOf(1000L, (target - System.currentTimeMillis()).coerceAtLeast(0L)))
             }
             enterPeakAlarmPhase(config)
         }

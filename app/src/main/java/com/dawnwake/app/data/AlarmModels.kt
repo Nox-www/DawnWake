@@ -63,7 +63,7 @@ enum class AlarmSoundPreset(
     FOREST_BIRDS("林间晨鸟", "自然", "清晨树林清脆鸟啼与微风铺底", R.raw.sound_08_forest_birds),
     RAIN_CHIMES("细雨风铃", "自然", "柔和细雨白噪伴随远处玻璃风铃", R.raw.sound_09_rain_chimes),
     WARM_MARIMBA("木琴节拍", "器乐", "轻快温暖的木琴律动", R.raw.sound_10_warm_marimba),
-    CUSTOM_MP3("自定义本地音频（MP3）", "自定义", "从手机导入任意 MP3 / M4A / WAV 音乐", null)
+    CUSTOM_MP3("本地铃声", "自定义", "支持多选 MP3、M4A、WAV 等音频", null)
 }
 
 /**
@@ -106,7 +106,9 @@ data class WakeAlarmConfig(
     val vibrationMode: VibrationPatternMode = VibrationPatternMode.FOLLOW_MELODY,
     val vibrationAmplitude: Int = 24,
     val vibrationChildLock: Boolean = false,
-    val label: String = "微光唤醒"
+    val label: String = "微光唤醒",
+    val customAudioTracks: List<CustomAudioTrack> = emptyList(),
+    val shuffleCustomAudio: Boolean = false
 ) {
     fun formattedTime(): String = "%02d:%02d".format(hour, minute)
 

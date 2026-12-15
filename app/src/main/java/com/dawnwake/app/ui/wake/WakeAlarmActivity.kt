@@ -116,7 +116,7 @@ class WakeAlarmActivity : ComponentActivity() {
                         )
                         Text(
                             text = if (state.lightSourceMode == LightSourceMode.SCREEN_SUNRISE) {
-                                if (state.phase == WakePhase.ALARM_RINGING) {
+                                if (state.progress >= 1f) {
                                     "屏幕日出已达峰值 · ${kelvin}K · 100% 亮度"
                                 } else {
                                     "屏幕日出渐亮中 · ${kelvin}K · ${(6 + intensity * 94).toInt()}% 亮度"
@@ -215,6 +215,11 @@ class WakeAlarmActivity : ComponentActivity() {
 
     @Suppress("DEPRECATION")
     private fun applyLockscreenWakeFlags() {
+        val lp = window.attributes
+        if (lp.screenBrightness < 0.06f) {
+            lp.screenBrightness = 0.06f
+            window.attributes = lp
+        }
         setShowWhenLocked(true)
         setTurnScreenOn(true)
         // 移除 FLAG_ALLOW_LOCK_WHILE_SCREEN_ON（该标志会允许锁屏熄灭或压制亮屏！）
@@ -232,11 +237,6 @@ class WakeAlarmActivity : ComponentActivity() {
                 "Glimmer:ActivityTurnScreenOn"
             )
             wl.acquire(4_000L)
-        }
-        val lp = window.attributes
-        if (lp.screenBrightness < 0.06f) {
-            lp.screenBrightness = 0.06f
-            window.attributes = lp
         }
     }
 

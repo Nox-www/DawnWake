@@ -27,6 +27,8 @@ class AlarmRepository(private val context: Context) {
         val CURVE_TYPE = stringPreferencesKey("light_curve_type")
         val HEADPHONE_AUDIO = booleanPreferencesKey("headphone_audio")
         val SOUND_PRESET = stringPreferencesKey("alarm_sound_preset")
+        val CUSTOM_AUDIO_TRACKS = stringPreferencesKey("custom_audio_tracks_v1")
+        val SHUFFLE_CUSTOM_AUDIO = booleanPreferencesKey("shuffle_custom_audio")
         val CUSTOM_AUDIO_URI = stringPreferencesKey("custom_audio_uri")
         val CUSTOM_AUDIO_NAME = stringPreferencesKey("custom_audio_name")
         val AUTO_HEADPHONE_VOLUME = intPreferencesKey("auto_headphone_volume_pct")
@@ -60,6 +62,12 @@ class AlarmRepository(private val context: Context) {
             ?.let { runCatching { VibrationPatternMode.valueOf(it) }.getOrNull() }
             ?: VibrationPatternMode.FOLLOW_MELODY
 
+        val savedUri = prefs[Keys.CUSTOM_AUDIO_URI]
+        val tracks = CustomAudioLibrary.decode(
+            prefs[Keys.CUSTOM_AUDIO_TRACKS], savedUri, prefs[Keys.CUSTOM_AUDIO_NAME]
+        )
+        val selected = tracks.firstOrNull { it.uri == savedUri } ?: tracks.firstOrNull()
+
         WakeAlarmConfig(
             id = 1,
             hour = prefs[Keys.HOUR] ?: 7,
@@ -71,8 +79,10 @@ class AlarmRepository(private val context: Context) {
             curveType = curve,
             headphoneAudioEnabled = prefs[Keys.HEADPHONE_AUDIO] ?: true,
             soundPreset = soundPreset,
-            customAudioUri = prefs[Keys.CUSTOM_AUDIO_URI],
-            customAudioName = prefs[Keys.CUSTOM_AUDIO_NAME],
+            customAudioTracks = tracks,
+            shuffleCustomAudio = prefs[Keys.SHUFFLE_CUSTOM_AUDIO] == true && tracks.size > 1,
+            customAudioUri = selected?.uri,
+            customAudioName = selected?.name,
             autoHeadphoneVolumePercent = (prefs[Keys.AUTO_HEADPHONE_VOLUME] ?: 35).coerceIn(0, 100),
             audioFadeInSeconds = prefs[Keys.AUDIO_FADE_IN] ?: 25,
             microVibrationEnabled = prefs[Keys.MICRO_VIBRATION] ?: true,
@@ -96,14 +106,17 @@ class AlarmRepository(private val context: Context) {
             prefs[Keys.CURVE_TYPE] = config.curveType.name
             prefs[Keys.HEADPHONE_AUDIO] = config.headphoneAudioEnabled
             prefs[Keys.SOUND_PRESET] = config.soundPreset.name
-            if (config.customAudioUri != null) {
-                prefs[Keys.CUSTOM_AUDIO_URI] = config.customAudioUri
+            val tracks = config.customAudioTracks.ifEmpty {
+                CustomAudioLibrary.decode(null, config.customAudioUri, config.customAudioName)
+            }
+            val selected = tracks.firstOrNull { it.uri == config.customAudioUri } ?: tracks.firstOrNull()
+            prefs[Keys.CUSTOM_AUDIO_TRACKS] = CustomAudioLibrary.encode(tracks)
+            prefs[Keys.SHUFFLE_CUSTOM_AUDIO] = config.shuffleCustomAudio && tracks.size > 1
+            if (selected != null) {
+                prefs[Keys.CUSTOM_AUDIO_URI] = selected.uri
+                prefs[Keys.CUSTOM_AUDIO_NAME] = selected.name
             } else {
                 prefs.remove(Keys.CUSTOM_AUDIO_URI)
-            }
-            if (config.customAudioName != null) {
-                prefs[Keys.CUSTOM_AUDIO_NAME] = config.customAudioName
-            } else {
                 prefs.remove(Keys.CUSTOM_AUDIO_NAME)
             }
             prefs[Keys.AUTO_HEADPHONE_VOLUME] = config.autoHeadphoneVolumePercent.coerceIn(0, 100)
