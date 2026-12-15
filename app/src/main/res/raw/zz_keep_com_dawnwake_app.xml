@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NotificationChannel stores the numeric android.resource URI; R8 can inline its ID. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/silent_channel_trigger" />
